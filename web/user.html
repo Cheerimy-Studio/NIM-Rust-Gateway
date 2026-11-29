@@ -295,7 +295,8 @@ a{text-decoration:none}
     </div>
     <div id="login-tab-forgot" style="display:none">
       <div class="mb-3"><label class="form-label small fw-semibold">注册邮箱</label>
-        <input class="form-control" id="forgot-email" autocomplete="email"></div>
+        <input class="form-control" id="forgot-email" type="email" autocomplete="email" placeholder="仅支持使用注册邮箱重置密码">
+        <div class="form-text">用户名不能直接重置密码；请填写账户绑定的邮箱。</div></div>
       <button class="btn btn-primary" id="forgot-go" style="width:100%;border-radius:10px;padding:.62rem;font-size:14px;font-weight:600;border:none;
         background:linear-gradient(135deg,#10b981,#059669)">发送重置邮件</button>
       <div class="text-center mt-3"><a href="javascript:void(0)" class="small text-muted" id="back-login-2">返回登录</a></div>
@@ -332,6 +333,10 @@ a{text-decoration:none}
 
 <div class="pane active" id="pane-overview">
   <h2 class="pane-title">概览</h2>
+  <div class="card mb-3">
+    <div class="card-header"><i class="bi bi-person-badge me-2"></i>账户信息<span class="ms-auto small text-muted fw-normal">用户名登录，邮箱用于找回密码</span></div>
+    <div class="card-body py-2"><div class="row g-2 small align-items-end"><div class="col-md-4"><span class="text-muted">用户名</span><strong class="ms-2" id="ov-username">-</strong></div><div class="col-md-5"><span class="text-muted d-block">绑定邮箱</span><strong id="ov-email">-</strong></div><div class="col-md-3 text-md-end d-flex justify-content-md-end gap-2"><button class="btn btn-sm btn-outline-primary" id="username-edit" type="button">修改用户名</button><button class="btn btn-sm btn-outline-secondary" id="password-edit" type="button">修改密码</button></div></div></div>
+  </div>
   <div class="card mb-3">
     <div class="card-header"><i class="bi bi-plug"></i>接入信息<span class="ms-auto small text-muted fw-normal">兼容 OpenAI / Anthropic 协议</span></div>
     <div class="card-body d-flex align-items-end gap-2 flex-wrap">

@@ -193,7 +193,7 @@ fn constant_eq(a: &str, b: &str) -> bool {
 }
 
 pub fn has_auth(cfg: &Value) -> bool {
-    cfg.get("gateway_tokens").map(|t| util::truthy(t)).unwrap_or(false)
+    cfg.get("gateway_tokens").is_some_and(util::truthy)
 }
 
 pub fn model_allowed(model: &str, entry: Option<&Value>, cfg: &Value) -> bool {
@@ -348,6 +348,7 @@ pub fn release_log(
         "ep": ep,
         "model": model,
         "key": key.map(|k| util::mask_email(&util::str_or(k.get("email"), ""))).unwrap_or_else(|| "-".into()),
+        "upstream_id": key.map(|k| util::str_or(k.get("upstream_id"), "")).unwrap_or_default(),
         "st": status,
         "ms": ms,
         "err": util::str_cut(&msg, 140),
@@ -1094,7 +1095,7 @@ pub async fn take_account(ep: &str, model: &str, est_tokens: i64, cfg: &Value, t
             .unwrap_or(true);
         let transparent_perm = db
             .get("config")
-            .map(|c| upstreams::transparent_upstream(c))
+            .map(upstreams::transparent_upstream)
             .unwrap_or(false);
         if let Some(keys) = db.get("keys").and_then(|x| x.as_array()) {
             let ups: HashMap<String, Value> = db
@@ -2956,7 +2957,7 @@ pub async fn proxy_chat(ctx: Ctx, endpoint: &str, ep_tag: &str, body_bytes: Byte
                     .get("reasoning_content")
                     .filter(|x| util::truthy(x))
                     .or_else(|| m.get("reasoning").filter(|x| util::truthy(x)))
-                    .map(|x| util::py_str(x))
+                    .map(util::py_str)
                     .unwrap_or_default();
                 record_training(&cfg, ep_tag, &model, train_messages(&req), &txt, &rm, Some(&usage)).await;
             }

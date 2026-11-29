@@ -1,9 +1,10 @@
 [package]
 name = "nim-gateway"
-version = "1.8.11"
+version = "1.8.12"
 edition = "2021"
 
 [dependencies]
+clash-core = { path = "clash-core" }
 lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "tokio1-rustls-tls"] }
 axum = { version = "0.8", features = ["multipart"] }
 tokio = { version = "1", features = ["full"] }

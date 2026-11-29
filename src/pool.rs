@@ -4,9 +4,48 @@ use crate::store::{store, Obj, Value};
 use crate::util;
 use crate::upstreams;
 use md5::{Digest, Md5};
+use serde_json::json;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Mutex;
+
+// ---------------------------------------------------------------- 多标准评分
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct ScoringWeights {
+    pub cost: f64,          // 0.0-1.0：成本权重
+    pub speed: f64,         // 0.0-1.0：速度权重（tokens/sec）
+    pub availability: f64,  // 0.0-1.0：可用性权重（成功率）
+    pub priority: f64,      // 0.0-1.0：优先级权重（人工配置）
+}
+
+impl ScoringWeights {
+    pub fn new(cost: f64, speed: f64, availability: f64, priority: f64) -> Self {
+        let total = cost + speed + availability + priority;
+        if total <= 0.0 {
+            return ScoringWeights {
+                cost: 0.25,
+                speed: 0.25,
+                availability: 0.25,
+                priority: 0.25,
+            };
+        }
+        ScoringWeights {
+            cost: cost / total,
+            speed: speed / total,
+            availability: availability / total,
+            priority: priority / total,
+        }
+    }
+
+    pub fn from_config(cfg: &Value) -> Self {
+        let cost = util::f64_or(cfg.get("score_weight_cost"), 0.25);
+        let speed = util::f64_or(cfg.get("score_weight_speed"), 0.25);
+        let availability = util::f64_or(cfg.get("score_weight_availability"), 0.25);
+        let priority = util::f64_or(cfg.get("score_weight_priority"), 0.25);
+        ScoringWeights::new(cost, speed, availability, priority)
+    }
+}
 
 // ---------------------------------------------------------------- 在途计数
 
@@ -258,7 +297,7 @@ fn parse_line_loose(line: &str) -> Option<Value> {
             continue;
         }
         if email.is_empty() && c.contains('@') {
-            let domain = c.split('@').last().unwrap_or("");
+            let domain = c.rsplit_once('@').map(|(_, d)| d).unwrap_or("");
             if domain.contains('.') && !c.contains(' ') {
                 email = c.clone();
                 continue;
@@ -269,7 +308,7 @@ fn parse_line_loose(line: &str) -> Option<Value> {
         let non_empty: Vec<&String> = cells.iter().filter(|c| !c.is_empty()).collect();
         if non_empty.len() >= 2 {
             let first = non_empty[0];
-            let domain = first.split('@').last().unwrap_or("");
+            let domain = first.rsplit_once('@').map(|(_, d)| d).unwrap_or("");
             if first.contains('@') && domain.contains('.') {
                 email = first.clone();
                 api_key = non_empty[non_empty.len() - 1].clone();
@@ -313,7 +352,7 @@ fn from_cells(cells: &[String]) -> Option<Value> {
         return None;
     }
     let (email, password, api_key) = (&cells[0], &cells[1], &cells[2]);
-    let domain = email.split('@').last().unwrap_or("");
+    let domain = email.rsplit_once('@').map(|(_, d)| d).unwrap_or("");
     if !email.contains('@') || !domain.contains('.') || api_key.chars().count() < 8 {
         return None;
     }
@@ -662,24 +701,93 @@ pub fn capable_channels(db: &Value, model: &str) -> Vec<String> {
 
 /// 预测这次请求会被调度到哪个渠道（只读预测，不取号）。
 pub fn resolve_channel(db: &Value, model: &str) -> String {
+    let cfg = db.get("config").unwrap_or(&Value::Null);
+    resolve_channel_with_weights(db, model, &ScoringWeights::from_config(cfg))
+}
+
+fn comparable_price(upstream: &Value, model: &str) -> Option<f64> {
+    upstream
+        .get("prices")
+        .and_then(Value::as_object)
+        .and_then(|prices| {
+            prices
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(model))
+                .map(|(_, value)| crate::billing::cost(value, 1_000_000, 1_000_000, 0))
+        })
+}
+
+/// 多标准模型选择：成本、可用性、实测吞吐、人工优先级的加权评分。
+pub fn resolve_channel_with_weights(db: &Value, model: &str, weights: &ScoringWeights) -> String {
     let cand = capable_channels(db, model);
     if cand.is_empty() {
         return String::new();
     }
-    let recent = db.get("up_recent").cloned().unwrap_or(Value::Null);
-    let mut weights: HashMap<String, i64> = HashMap::new();
+
+    // 获取模型元数据（tps等）
+    let model_limits = upstreams::parse_model_limits(db.get("config").unwrap_or(&Value::Null));
+    let model_meta = model_limits.get(&model.to_lowercase());
+
+    // 获取所有upstream及其定价
+    let mut upstream_data: HashMap<String, (i64, HashMap<String, f64>)> = HashMap::new();
     if let Some(ups) = db.get("upstreams").and_then(|x| x.as_array()) {
         for u in ups {
             if u.is_object() {
-                weights.insert(
-                    util::str_or(u.get("id"), ""),
-                    util::int_or(u.get("weight"), 10).max(1),
-                );
+                let uid = util::str_or(u.get("id"), "");
+                let weight = util::int_or(u.get("weight"), 10).max(1);
+                let price = comparable_price(u, model).unwrap_or(0.0);
+                let mut prices = HashMap::new();
+                prices.insert(model.to_lowercase(), price);
+                upstream_data.insert(uid, (weight, prices));
             }
         }
     }
-    let mut scored: Vec<(String, f64, i64)> = Vec::new();
+
+    // 获取最近成功率与渠道级性能数据
+    let recent = db.get("up_recent").cloned().unwrap_or(Value::Null);
+    let channel_metrics = db.get("channel_metrics").cloned().unwrap_or(Value::Null);
+
+    // 计算所有候选的归一化评分
+    let mut scored: Vec<(String, f64)> = Vec::new();
+
+    // 首先找出所有指标范围用于归一化
+    let mut max_speed = model_meta.map(|m| m.tps).unwrap_or(0).max(1) as f64;
+    let mut max_cost = 0.0f64;
+    let mut min_cost = f64::INFINITY;
+
+    for pid in &cand {
+        if let Some((_, prices)) = upstream_data.get(pid) {
+            for price in prices.values() {
+                if *price > max_cost {
+                    max_cost = *price;
+                }
+                if *price < min_cost && *price > 0.0 {
+                    min_cost = *price;
+                }
+            }
+        }
+        let metric_key = format!("{}\u{0}{}", pid, model);
+        if let Some(metric) = channel_metrics.get(&metric_key) {
+            let n = util::int_or(metric.get("n"), 0);
+            let out = util::int_or(metric.get("out"), 0);
+            let ms = util::int_or(metric.get("ms"), 0);
+            if n > 0 && ms > 0 {
+                max_speed = max_speed.max(out as f64 * 1000.0 / ms as f64);
+            }
+        }
+    }
+
+    if min_cost == f64::INFINITY {
+        min_cost = 0.0;
+    }
+    let price_span = (max_cost - min_cost).max(f64::EPSILON);
+    if max_speed <= 0.0 {
+        max_speed = 1.0;
+    }
+
+    // 为每个候选计算加权评分
     for pid in cand.iter() {
+        // 1. 可用性评分（成功率）：0-1，越高越好
         let rec_m = recent
             .get(&model_key(pid, model))
             .and_then(|x| x.as_array())
@@ -695,15 +803,55 @@ pub fn resolve_channel(db: &Value, model: &str) -> String {
                 .unwrap_or_default()
         };
         let ok_n = rec.iter().filter(|v| v.as_i64().unwrap_or(0) != 0).count();
-        let score = (ok_n as f64 + 5.0) / (rec.len() as f64 + 10.0);
-        scored.push((pid.clone(), score, *weights.get(pid).unwrap_or(&10)));
+        let availability_score = (ok_n as f64 + 5.0) / (rec.len() as f64 + 10.0); // Laplace平滑
+
+        // 2. 成本评分：0-1，越低越好（反转）
+        let mut cost_score = 0.5; // 没有价格信息时使用中性分
+        if let Some((_, prices)) = upstream_data.get(pid) {
+            if let Some(price) = prices.get(&model.to_lowercase()).or_else(|| prices.values().next()) {
+                // 免费渠道优先级最高；付费渠道按单位成本从低到高归一化。
+                cost_score = if *price <= 0.0 {
+                    1.0
+                } else {
+                    1.0 - ((*price - min_cost) / price_span).clamp(0.0, 1.0)
+                };
+            }
+        }
+
+        // 3. 速度评分：0-1，基于模型TPS
+        let metric_key = format!("{}\u{0}{}", pid, model);
+        let mut speed_score = 0.5; // 无样本时使用中性分
+        if let Some(metric) = channel_metrics.get(&metric_key) {
+            let out = util::int_or(metric.get("out"), 0);
+            let ms = util::int_or(metric.get("ms"), 0);
+            if out > 0 && ms > 0 {
+                speed_score = (out as f64 * 1000.0 / ms as f64 / max_speed).clamp(0.0, 1.0);
+            }
+        } else if let Some(meta) = model_meta {
+            if meta.tps > 0 {
+                speed_score = (meta.tps as f64 / max_speed).clamp(0.0, 1.0);
+            }
+        }
+
+        // 4. 优先级评分：0-1，基于upstream权重
+        let priority_score = if let Some((weight, _)) = upstream_data.get(pid) {
+            (*weight as f64 / 100.0).clamp(0.0, 1.0)
+        } else {
+            0.1
+        };
+
+        // 加权组合
+        let score = weights.availability * availability_score
+            + weights.cost * cost_score
+            + weights.speed * speed_score
+            + weights.priority * priority_score;
+
+        scored.push((pid.clone(), score));
     }
-    // (score, weight) 降序，稳定排序保持原序
-    scored.sort_by(|a, b| {
-        (b.1, b.2)
-            .partial_cmp(&(a.1, a.2))
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+
+    // 按评分降序排序
+    scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+
     scored.first().map(|x| x.0.clone()).unwrap_or_default()
 }
 
@@ -1143,30 +1291,63 @@ pub fn acquire_fn(db: &mut Value, out: &mut AcquireOut, est_tokens: i64, model: 
     }
 
     let recent = db.get("up_recent").cloned().unwrap_or(Value::Null);
+    let channel_metrics = db.get("channel_metrics").cloned().unwrap_or(Value::Null);
     let mut pool_ids: Vec<String> = pool_order;
+    let weights = ScoringWeights::from_config(&cfg);
+    let limits = upstreams::parse_model_limits(&cfg);
+    let model_meta = limits.get(&model.to_lowercase()).copied().unwrap_or_default();
+    let mut prices = Vec::new();
+    for pid in &pool_ids {
+        if let Some(up) = ups.get(pid) {
+            let price = comparable_price(up, model).unwrap_or(0.0);
+            prices.push((pid.clone(), price));
+        }
+    }
+    let paid: Vec<f64> = prices.iter().map(|(_, p)| *p).filter(|p| *p > 0.0).collect();
+    let min_price = paid.iter().copied().fold(f64::INFINITY, f64::min);
+    let max_price = paid.iter().copied().fold(0.0, f64::max);
+    let price_span = (max_price - min_price).max(f64::EPSILON);
+    let max_weight = pool_ids.iter().map(|pid| pools.get(pid).map(|p| p.w).unwrap_or(1)).max().unwrap_or(1) as f64;
     let mut scores: HashMap<String, f64> = HashMap::new();
     for pid in &pool_ids {
-        let rec_m = recent
-            .get(&model_key(pid, model))
-            .and_then(|x| x.as_array())
-            .cloned()
-            .unwrap_or_default();
-        let rec = if rec_m.len() >= MODEL_RECENT_MIN {
-            rec_m
-        } else {
-            recent
-                .get(pid)
-                .and_then(|x| x.as_array())
-                .cloned()
-                .unwrap_or_default()
+        let rec_m = recent.get(&model_key(pid, model)).and_then(|x| x.as_array()).cloned().unwrap_or_default();
+        let rec = if rec_m.len() >= MODEL_RECENT_MIN { rec_m } else {
+            recent.get(pid).and_then(|x| x.as_array()).cloned().unwrap_or_default()
         };
         let ok_n = rec.iter().filter(|v| v.as_i64().unwrap_or(0) != 0).count();
-        scores.insert(pid.clone(), (ok_n as f64 + 5.0) / (rec.len() as f64 + 10.0));
+        let availability = (ok_n as f64 + 5.0) / (rec.len() as f64 + 10.0);
+        let price = prices.iter().find(|(id, _)| id == pid).map(|(_, p)| *p).unwrap_or(0.0);
+        let cost = if price <= 0.0 {
+            1.0
+        } else if min_price.is_finite() {
+            1.0 - ((price - min_price) / price_span).clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        let metric_key = format!("{}\u{0}{}", pid, model);
+        let speed = channel_metrics.get(&metric_key)
+            .and_then(|m| {
+                let out = util::int_or(m.get("out"), 0);
+                let ms = util::int_or(m.get("ms"), 0);
+                (out > 0 && ms > 0).then_some(out as f64 * 1000.0 / ms as f64)
+            })
+            .or_else(|| (model_meta.tps > 0).then_some(model_meta.tps as f64))
+            .unwrap_or(0.0);
+        let speed = if speed > 0.0 {
+            let max_speed = pool_ids.iter().filter_map(|id| channel_metrics.get(&format!("{}\u{0}{}", id, model)).and_then(|m| {
+                let out = util::int_or(m.get("out"), 0);
+                let ms = util::int_or(m.get("ms"), 0);
+                (out > 0 && ms > 0).then_some(out as f64 * 1000.0 / ms as f64)
+            })).fold(model_meta.tps.max(1) as f64, f64::max);
+            (speed / max_speed).clamp(0.0, 1.0)
+        } else { 0.5 };
+        let priority = (pools.get(pid).map(|p| p.w).unwrap_or(1) as f64 / max_weight).clamp(0.0, 1.0);
+        scores.insert(pid.clone(), weights.availability * availability + weights.cost * cost + weights.speed * speed + weights.priority * priority);
     }
     pool_ids.sort_by(|a, b| {
-        let ka = (scores.get(a).copied().unwrap_or(0.0), pools.get(a).map(|p| p.w).unwrap_or(10));
-        let kb = (scores.get(b).copied().unwrap_or(0.0), pools.get(b).map(|p| p.w).unwrap_or(10));
-        kb.partial_cmp(&ka).unwrap_or(std::cmp::Ordering::Equal)
+        scores.get(b).copied().unwrap_or(0.0).partial_cmp(&scores.get(a).copied().unwrap_or(0.0))
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| pools.get(b).map(|p| p.w).unwrap_or(1).cmp(&pools.get(a).map(|p| p.w).unwrap_or(1)))
     });
     let chosen = pool_ids[0].clone();
     let mut items = pools.get(&chosen).unwrap().items.clone();
@@ -1716,6 +1897,37 @@ fn release_fn(
                 for d in drop {
                     sm.remove(&d);
                 }
+            }
+        }
+    }
+
+    // 渠道+模型性能指标：用于自动选择最优渠道。只保留最近 30 个样本，避免指标无限增长。
+    if let Some(log) = log {
+        let model_name = util::str_or(log.get("rmodel").or_else(|| log.get("model")), "");
+        let channel_id = util::str_or(log.get("upstream_id"), "");
+        if !channel_id.is_empty() && !model_name.is_empty() {
+            let metric_key = format!("{}\u{0}{}", channel_id, model_name);
+            let metrics = db.as_object_mut().unwrap().entry("channel_metrics").or_insert_with(|| Value::Object(Obj::new()));
+            let entry = metrics.as_object_mut().unwrap().entry(metric_key).or_insert_with(|| json!({"ok": 0, "fail": 0, "ms": 0, "out": 0, "n": 0}));
+            if let Some(o) = entry.as_object_mut() {
+                let old_n = util::int_or(o.get("n"), 0);
+                if old_n >= 30 {
+                    o.insert("n".into(), Value::from(0));
+                    o.insert("ok".into(), Value::from(0));
+                    o.insert("fail".into(), Value::from(0));
+                    o.insert("ms".into(), Value::from(0));
+                    o.insert("out".into(), Value::from(0));
+                }
+                let sample_n = if old_n >= 30 { 1 } else { old_n + 1 };
+                o.insert("n".into(), Value::from(sample_n));
+                if success { o.insert("ok".into(), Value::from(util::int_or(o.get("ok"), 0) + 1)); }
+                else { o.insert("fail".into(), Value::from(util::int_or(o.get("fail"), 0) + 1)); }
+                o.insert("ms".into(), Value::from(util::int_or(o.get("ms"), 0) + util::int_or(log.get("ms"), 0)));
+                o.insert("out".into(), Value::from(util::int_or(o.get("out"), 0) + util::int_or(log.get("out_tok"), 0)));
+            }
+            if metrics.as_object().map(|m| m.len()).unwrap_or(0) > 2000 {
+                let keys: Vec<String> = metrics.as_object().unwrap().keys().take(500).cloned().collect();
+                for k in keys { metrics.as_object_mut().unwrap().remove(&k); }
             }
         }
     }

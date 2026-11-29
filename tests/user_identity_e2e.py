@@ -26,7 +26,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="ngw-user-id-", dir=work) as tmp:
         env = {**os.environ, "NGW_DATA_DIR": tmp, "NGW_ADMIN_PASSWORD": "identity-admin-pass"}
         proc = subprocess.Popen(
-            [str(ROOT / "target" / "debug" / "nim-gateway.exe"), "--port", str(port)],
+            [str(ROOT / "target" / "release" / "nim-gateway.exe"), "--port", str(port)],
             cwd=ROOT,
             env=env,
             stdout=subprocess.DEVNULL,
@@ -56,6 +56,19 @@ def main():
                 user.post("/api/user/logout")
                 r = user.post("/api/user/login", json={"username": "NAMED@EXAMPLE.TEST", "password": "user-pass-123"})
                 check(r.status_code == 200 and r.json().get("username") == "named01", "邮箱登录成功并返回用户名")
+                user.headers["X-CSRF"] = r.json()["csrf"]
+                changed = user.post("/api/user/username", json={"username": "renamed01", "current_password": "user-pass-123"})
+                check(changed.status_code == 200 and changed.json().get("username") == "renamed01", "用户中心修改用户名")
+                r = user.post("/api/user/login", json={"username": "renamed01", "password": "user-pass-123"})
+                check(r.status_code == 200, "修改后新用户名登录成功")
+                bad = user.post("/api/user/username", json={"username": "bad.name", "current_password": "user-pass-123"})
+                check(bad.status_code == 400, "用户名修改拒绝非法字符")
+                r = user.post("/api/user/login", json={"username": "renamed01", "password": "user-pass-123"})
+                user.headers["X-CSRF"] = r.json()["csrf"]
+                pw = user.post("/api/user/password", json={"current_password": "user-pass-123", "new_password": "user-pass-456"})
+                check(pw.status_code == 200, "用户中心修改密码")
+                r = user.post("/api/user/login", json={"username": "renamed01", "password": "user-pass-456"})
+                check(r.status_code == 200, "新密码登录成功")
         finally:
             proc.terminate()
             proc.wait(timeout=10)

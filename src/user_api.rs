@@ -224,7 +224,8 @@ pub async fn sign(headers: &HeaderMap) -> Response {
 }
 
 /// 赠金/充值账本：当前与累计。
-// ---------------- 邮箱注册 / 找回密码（公开） ----------------
+///
+/// 邮箱注册 / 找回密码（公开）
 
 /// 发送邮箱注册验证码。body: {email}
 pub async fn register_send_code(ip: String, _headers: &HeaderMap, body: Bytes) -> Response {
@@ -370,14 +371,17 @@ pub async fn forgot(ip: String, _headers: &HeaderMap, body: Bytes) -> Response {
             .into_response();
     }
     let body_v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    let email = util::str_or(body_v.get("email"), "").trim().to_string();
-    if email.is_empty() || !email.contains('@') {
-        return (
-            StatusCode::BAD_REQUEST,
-            axum::Json(json!({"error": {"message": "请输入注册邮箱"}})),
-        )
-            .into_response();
-    }
+    let raw_email = util::str_or(body_v.get("email"), "");
+    let email = match users::normalize_email(&raw_email) {
+        Ok(email) => email,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({"error": {"message": e}})),
+            )
+                .into_response();
+        }
+    };
     // 重置链接必须使用管理员配置的公开入口。绝不能从 Host / X-Forwarded-* 拼：
     // 攻击者可以用伪造 Host 触发「给受害者发一封指向自己域名的重置邮件」，拿到 token。
     let Some(origin) = crate::device::origin() else {
@@ -439,6 +443,46 @@ pub async fn reset_pw(body: Bytes) -> Response {
             axum::Json(json!({"error": {"message": e}})),
         )
             .into_response(),
+    }
+}
+
+pub async fn password_change(headers: &HeaderMap, body: Bytes) -> Response {
+    let Ok(uid) = user_require(headers, true) else { return user_require_err() };
+    let Ok(body) = serde_json::from_slice::<Value>(&body) else {
+        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error":{"message":"请求体格式错误"}}))).into_response();
+    };
+    let current = util::str_or(body.get("current_password"), "");
+    let next = util::str_or(body.get("new_password"), "");
+    let result = match password_work(move || users::change_password(&uid, &current, &next)).await {
+        Ok(result) => result,
+        Err(response) => return response,
+    };
+    match result {
+        Ok(()) => {
+            let mut resp = json_resp(json!({"ok": true, "message": "密码已更新，请重新登录"}));
+            let secure = headers.get("x-forwarded-proto").and_then(|x| x.to_str().ok()).map(|p| p.split(',').next().unwrap_or("").trim().eq_ignore_ascii_case("https")).unwrap_or(false);
+            resp.headers_mut().append(axum::http::header::SET_COOKIE, axum::http::HeaderValue::from_str(&set_cookie_header("ngw_user", "", true, true, secure)).unwrap());
+            resp.headers_mut().append(axum::http::header::SET_COOKIE, axum::http::HeaderValue::from_str(&set_cookie_header("ngw_ucsrfs", "", true, true, secure)).unwrap());
+            resp
+        }
+        Err(message) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error":{"message":message}}))).into_response(),
+    }
+}
+
+pub async fn username_change(headers: &HeaderMap, body: Bytes) -> Response {
+    let Ok(uid) = user_require(headers, true) else { return user_require_err() };
+    let Ok(body) = serde_json::from_slice::<Value>(&body) else {
+        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error":{"message":"请求体格式错误"}}))).into_response();
+    };
+    let username = util::str_or(body.get("username"), "").trim().to_string();
+    let current_password = util::str_or(body.get("current_password"), "");
+    let result = match password_work(move || users::change_username(&uid, &username, &current_password)).await {
+        Ok(result) => result,
+        Err(response) => return response,
+    };
+    match result {
+        Ok(username) => json_resp(json!({"ok": true, "username": username, "message": "用户名已更新"})),
+        Err(message) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error":{"message":message}}))).into_response(),
     }
 }
 

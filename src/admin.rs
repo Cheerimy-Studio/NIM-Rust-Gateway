@@ -318,7 +318,7 @@ pub async fn overview(headers: &HeaderMap) -> Response {
         .and_then(|m| m.as_object())
         .map(|m| m.iter().map(|(k, v)| (k.clone(), util::int_or(Some(v), 0))).collect())
         .unwrap_or_default();
-    models.sort_by(|a, b| b.1.cmp(&a.1));
+    models.sort_by_key(|a| std::cmp::Reverse(a.1));
     let models: Vec<Value> = models
         .into_iter()
         .take(10)
@@ -394,7 +394,7 @@ pub async fn keys(headers: &HeaderMap, query: Option<String>) -> Response {
     let keys: Vec<Value> = db
         .get("keys")
         .and_then(|k| k.as_array())
-        .map(|a| a.iter().cloned().collect())
+        .map(|a| a.to_vec())
         .unwrap_or_default();
     for k in keys.iter().rev() {
         let email = util::str_or(k.get("email"), "");
@@ -432,7 +432,7 @@ pub async fn keys(headers: &HeaderMap, query: Option<String>) -> Response {
     }
     let total = rows.len() as i64;
     let start = ((page - 1) * per) as usize;
-    let rows: Vec<Value> = rows.into_iter().skip(start as usize).take(per as usize).collect();
+    let rows: Vec<Value> = rows.into_iter().skip(start).take(per as usize).collect();
     json_resp(json!({
         "total": total,
         "page": page,
@@ -1027,7 +1027,7 @@ pub async fn analytics(headers: &HeaderMap, query: Option<String>) -> Response {
             "calls": calls,
             "success": success,
             "fail": fail,
-            "rate": if calls > 0 { Some((success * 100 / calls) as i64) } else { None },
+            "rate": if calls > 0 { Some(success * 100 / calls) } else { None },
             "cost": util::round6(cost_sum),
             "in_tok": in_tok,
             "out_tok": out_tok,
@@ -1125,8 +1125,7 @@ const BOOL_SETTINGS: &[&str] = &[
     "smtp_tls",
     "reg_email_enabled",
 ];
-/// 浮点设置（金额类）：round6 量化，负值忽略。
-const FLOAT_SETTINGS: &[&str] = &["sign_min", "sign_max"];
+const FLOAT_SETTINGS: &[&str] = &["sign_min", "sign_max", "score_weight_cost", "score_weight_speed", "score_weight_availability", "score_weight_priority"];
 
 fn cfg_without_secrets(cfg: &Value) -> Value {
     let mut c = cfg.clone();
@@ -1221,7 +1220,7 @@ fn upstream_alias_rows(db: &Value) -> Vec<Value> {
     let mut rows: Vec<Value> = Vec::new();
     let Some(ups) = db.get("upstreams").and_then(|x| x.as_array()) else { return rows };
     for u in ups {
-        if !u.get("enabled").map(|x| util::truthy(x)).unwrap_or(false) {
+        if !u.get("enabled").is_some_and(|x| util::truthy(x)) {
             continue;
         }
         let uid = util::str_or(u.get("id"), "");
@@ -1384,7 +1383,7 @@ pub async fn upstream_models(headers: &HeaderMap) -> Response {
     let rows = upstream_alias_rows(&db);
     let transparent = db
         .get("config")
-        .map(|c| crate::upstreams::transparent_upstream(c))
+        .map(crate::upstreams::transparent_upstream)
         .unwrap_or(false);
     json_resp(json!({ "rows": rows, "transparent": transparent }))
 }
@@ -1746,7 +1745,7 @@ pub async fn upstream_models_fetch(headers: &HeaderMap, body: Bytes) -> Response
             .and_then(|x| x.as_array())
             .and_then(|a| {
                 a.iter()
-                    .find(|k| util::str_or(k.get("upstream_id"), "") == ch_id && k.get("enabled").map(|x| util::truthy(x)).unwrap_or(false))
+                    .find(|k| util::str_or(k.get("upstream_id"), "") == ch_id && k.get("enabled").is_some_and(util::truthy))
             })
             .map(|k| util::str_or(k.get("apikey"), ""))
             .unwrap_or_default();
@@ -2197,6 +2196,320 @@ fn tokens_rows(cfg: &Value) -> Vec<Value> {
         }
     }
     out
+}
+
+fn routing_graph(db: &Value) -> Value {
+    let cfg = db.get("config").cloned().unwrap_or(json!({}));
+    let chains = crate::upstreams::parse_model_chains(&cfg);
+    let autos = crate::routing::auto_routes(&cfg);
+    let mut nodes = Vec::new();
+    let mut edges = Vec::new();
+    let mut model_names = std::collections::HashSet::new();
+    if let Some(ups) = db.get("upstreams").and_then(Value::as_array) {
+        for up in ups {
+            let id = util::str_or(up.get("id"), "");
+            if id.is_empty() { continue; }
+            nodes.push(json!({"id": format!("up:{}", id), "type": "upstream", "label": util::str_or(up.get("name"), &id), "enabled": up.get("enabled").map(util::truthy).unwrap_or(false), "weight": util::int_or(up.get("weight"), 10)}));
+            let models = up.get("models").and_then(Value::as_array).cloned().unwrap_or_default();
+            let map = up.get("model_map").and_then(Value::as_object);
+            for m in models {
+                let name = util::str_or(Some(&m), "");
+                if name.is_empty() { continue; }
+                model_names.insert(name.clone());
+                let mid = format!("model:{}", name);
+                if !nodes.iter().any(|n| n.get("id").and_then(Value::as_str) == Some(&mid)) {
+                    let meta = crate::upstreams::parse_model_limits(&cfg).get(&name.to_lowercase()).copied().unwrap_or_default();
+                    nodes.push(json!({"id": mid, "type": "model", "label": name, "ctx": meta.ctx, "out": meta.out, "tps": meta.tps}));
+                }
+                edges.push(json!({"id": format!("edge:{}:{}", id, name), "from": format!("up:{}", id), "to": format!("model:{}", name), "kind": "serves", "alias": map.and_then(|m| m.get(&name)).cloned().unwrap_or(Value::Null)}));
+            }
+        }
+    }
+    let chain_count = chains.len();
+    for chain in &chains {
+        let id = format!("chain:{}", chain.name);
+        nodes.push(json!({"id": id, "type": "chain", "label": chain.name, "rr": chain.rr, "sticky": chain.sticky}));
+        for (i, member) in chain.members.iter().enumerate() {
+            let mid = format!("model:{}", member);
+            if !nodes.iter().any(|n| n.get("id").and_then(Value::as_str) == Some(&mid)) {
+                nodes.push(json!({"id": mid, "type": "model", "label": member, "ctx": 0, "out": 0, "tps": 0}));
+            }
+            edges.push(json!({"id": format!("edge:{}:{}", chain.name, i), "from": format!("chain:{}", chain.name), "to": format!("model:{}", member), "kind": "fallback", "order": i}));
+        }
+    }
+    for route in autos.into_iter().filter(|r| r.enabled) {
+        let id = format!("auto:{}", route.name);
+        nodes.push(json!({"id": id, "type": "auto", "label": route.name, "price": route.price, "rules": route.rules.len()}));
+        for (i, rule) in route.rules.iter().enumerate().filter(|(_, r)| r.enabled) {
+            let mid = format!("model:{}", rule.target);
+            if !nodes.iter().any(|n| n.get("id").and_then(Value::as_str) == Some(&mid)) {
+                nodes.push(json!({"id": mid, "type": "model", "label": rule.target, "ctx": 0, "out": 0, "tps": 0}));
+            }
+            edges.push(json!({"id": format!("edge:{}:{}", route.name, i), "from": format!("auto:{}", route.name), "to": mid, "kind": "rule", "order": i, "condition": {"image": rule.image.as_str(), "keywords": rule.keywords}}));
+        }
+    }
+    let layout = cfg.get("routing_graph_layout").and_then(Value::as_object);
+    for node in &mut nodes {
+        if let Some(saved) = layout.and_then(|m| node.get("id").and_then(Value::as_str).and_then(|id| m.get(id))) {
+            if let Some(o) = node.as_object_mut() {
+                if let Some(x) = saved.get("x").and_then(Value::as_f64) { o.insert("x".into(), json!(x)); }
+                if let Some(y) = saved.get("y").and_then(Value::as_f64) { o.insert("y".into(), json!(y)); }
+            }
+        }
+    }
+    json!({"version": 1, "nodes": nodes, "edges": edges, "model_count": model_names.len(), "chain_count": chain_count})
+}
+
+fn validate_routing_graph(graph: &Value, db: &Value) -> Result<(), String> {
+    let nodes = graph.get("nodes").and_then(Value::as_array).ok_or("nodes 必须是数组")?;
+    let edges = graph.get("edges").and_then(Value::as_array).ok_or("edges 必须是数组")?;
+    if nodes.len() > 2000 || edges.len() > 5000 { return Err("路由图规模超出限制".into()); }
+    let mut ids = std::collections::HashSet::new();
+    for node in nodes {
+        let id = node.get("id").and_then(Value::as_str).ok_or("节点缺少 id")?;
+        let kind = node.get("type").and_then(Value::as_str).ok_or("节点缺少 type")?;
+        if id.len() > 240 || !["upstream", "model", "chain", "auto"].contains(&kind) {
+            return Err(format!("节点类型或 ID 无效：{}", id));
+        }
+        if !ids.insert(id) { return Err(format!("路由图节点 ID 重复：{}", id)); }
+        for axis in ["x", "y"] {
+            if let Some(v) = node.get(axis) {
+                let n = v.as_f64().ok_or_else(|| format!("节点 {} 的 {} 必须是数字", id, axis))?;
+                if !n.is_finite() || !(0.0..=10000.0).contains(&n) {
+                    return Err(format!("节点 {} 的 {} 超出范围", id, axis));
+                }
+            }
+        }
+    }
+    let mut edge_ids = std::collections::HashSet::new();
+    for edge in edges {
+        let edge_id = edge.get("id").and_then(Value::as_str).ok_or("边缺少 id")?;
+        let from = edge.get("from").and_then(Value::as_str).ok_or("边缺少 from")?;
+        let to = edge.get("to").and_then(Value::as_str).ok_or("边缺少 to")?;
+        if !edge_ids.insert(edge_id) { return Err(format!("路由图边 ID 重复：{}", edge_id)); }
+        if !ids.contains(from) || !ids.contains(to) { return Err(format!("边引用不存在的节点：{} -> {}", from, to)); }
+    }
+    let _ = db;
+    Ok(())
+}
+
+pub async fn routing_graph_get(headers: &HeaderMap) -> Response {
+    if let Err(e) = require(headers, false) { return e; }
+    let db = store().load();
+    json_resp(routing_graph(&db))
+}
+
+pub async fn routing_graph_save(headers: &HeaderMap, body: Bytes) -> Response {
+    if let Err(e) = require(headers, true) { return e; }
+    let Some(body) = json_dict(&body) else { return (StatusCode::BAD_REQUEST, axum::Json(json!({"error":{"message":"请求体格式错误"}}))).into_response(); };
+    let Some(graph) = body.get("graph") else { return (StatusCode::BAD_REQUEST, axum::Json(json!({"error":{"message":"缺少 graph"}}))).into_response(); };
+    let db = store().load();
+    if let Err(e) = validate_routing_graph(graph, &db) { return (StatusCode::BAD_REQUEST, axum::Json(json!({"error":{"message":e}}))).into_response(); }
+    // 图编辑器只保存布局与标注，业务配置仍由现有 upstream/chain/Auto 表单维护，避免破坏旧格式。
+    store().update(|db| {
+        if let Some(cfg) = db.get_mut("config").and_then(Value::as_object_mut) {
+            let mut layout = Map::new();
+            if let Some(nodes) = graph.get("nodes").and_then(Value::as_array) {
+                for node in nodes {
+                    if let (Some(id), Some(x), Some(y)) = (
+                        node.get("id").and_then(Value::as_str),
+                        node.get("x").and_then(Value::as_f64),
+                        node.get("y").and_then(Value::as_f64),
+                    ) {
+                        layout.insert(id.to_string(), json!({"x": x.clamp(0.0, 10000.0), "y": y.clamp(0.0, 10000.0)}));
+                    }
+                }
+            }
+            cfg.insert("routing_graph_layout".into(), Value::Object(layout));
+        }
+    });
+    json_resp(json!({"ok": true, "graph": routing_graph(&store().load())}))
+}
+
+pub async fn routing_graph_validate(headers: &HeaderMap, body: Bytes) -> Response {
+    if let Err(e) = require(headers, false) { return e; }
+    let Some(body) = json_dict(&body) else { return (StatusCode::BAD_REQUEST, axum::Json(json!({"error":{"message":"请求体格式错误"}}))).into_response(); };
+    let db = store().load();
+    match body.get("graph").ok_or_else(|| "缺少 graph".to_string()).and_then(|g| validate_routing_graph(g, &db)) {
+        Ok(()) => json_resp(json!({"ok": true, "errors": []})),
+        Err(e) => json_resp(json!({"ok": false, "errors": [e]})),
+    }
+}
+
+pub async fn routing_weights_get(headers: &HeaderMap) -> Response {
+    if let Err(e) = require(headers, false) {
+        return e;
+    }
+    let db = store().load();
+    let cfg = db.get("config").cloned().unwrap_or(json!({}));
+    let weights = json!({
+        "cost": util::f64_or(cfg.get("score_weight_cost"), 0.25),
+        "speed": util::f64_or(cfg.get("score_weight_speed"), 0.25),
+        "availability": util::f64_or(cfg.get("score_weight_availability"), 0.25),
+        "priority": util::f64_or(cfg.get("score_weight_priority"), 0.25),
+    });
+    json_resp(weights)
+}
+
+pub async fn routing_weights_save(headers: &HeaderMap, body: Bytes) -> Response {
+    if let Err(e) = require(headers, true) {
+        return e;
+    }
+    let Some(body_v) = json_dict(&body) else {
+        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "请求体格式错误"}}))).into_response();
+    };
+
+    // 验证权重值：每个都在 0.0-1.0 之间
+    let validate_weight = |key: &str| -> Result<f64, String> {
+        let v = util::f64_or(body_v.get(key), 0.25);
+        if !(0.0..=1.0).contains(&v) {
+            return Err(format!("{}必须在 0.0 到 1.0 之间", key));
+        }
+        Ok(v)
+    };
+
+    let cost = match validate_weight("cost") {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": e}}))).into_response(),
+    };
+    let speed = match validate_weight("speed") {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": e}}))).into_response(),
+    };
+    let availability = match validate_weight("availability") {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": e}}))).into_response(),
+    };
+    let priority = match validate_weight("priority") {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": e}}))).into_response(),
+    };
+
+    store().update(|db| {
+        if let Some(cfg) = db.get_mut("config").and_then(|c| c.as_object_mut()) {
+            cfg.insert("score_weight_cost".into(), Value::from(util::round6(cost)));
+            cfg.insert("score_weight_speed".into(), Value::from(util::round6(speed)));
+            cfg.insert("score_weight_availability".into(), Value::from(util::round6(availability)));
+            cfg.insert("score_weight_priority".into(), Value::from(util::round6(priority)));
+        }
+    });
+
+    json_resp(json!({"ok": true, "message": "评分权重已保存"}))
+}
+
+pub async fn routing_scores(headers: &HeaderMap, query: Option<String>) -> Response {
+    if let Err(e) = require(headers, false) {
+        return e;
+    }
+    let db = store().load();
+    let cfg = db.get("config").cloned().unwrap_or(json!({}));
+    let model = query_get(&query, "model");
+
+    if model.is_empty() {
+        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "缺少 model 参数"}}))).into_response();
+    }
+
+    // 获取该模型的所有候选 upstream 及其评分
+    let weights = crate::pool::ScoringWeights::from_config(&cfg);
+    let model_limits = crate::upstreams::parse_model_limits(&cfg);
+    let model_meta = model_limits.get(&model.to_lowercase());
+
+    let cand = crate::pool::capable_channels(&db, &model);
+    if cand.is_empty() {
+        return json_resp(json!({"scores": []}));
+    }
+
+    let mut scores: Vec<Value> = Vec::new();
+    let recent = db.get("up_recent").cloned().unwrap_or(Value::Null);
+    let metrics = db.get("channel_metrics").cloned().unwrap_or(Value::Null);
+    let mut prices = Vec::new();
+    for pid in &cand {
+        let price = db.get("upstreams").and_then(Value::as_array).and_then(|ups| ups.iter().find(|u| util::str_or(u.get("id"), "") == *pid))
+            .and_then(|u| u.get("prices")).and_then(Value::as_object)
+            .and_then(|prices| prices.iter().find(|(name, _)| name.eq_ignore_ascii_case(&model)).map(|(_, value)| crate::billing::cost(value, 1_000_000, 1_000_000, 0)))
+            .unwrap_or(0.0);
+        prices.push((pid.clone(), price));
+    }
+    let paid: Vec<f64> = prices.iter().map(|(_, p)| *p).filter(|p| *p > 0.0).collect();
+    let min_price = paid.iter().copied().fold(f64::INFINITY, f64::min);
+    let max_price = paid.iter().copied().fold(0.0, f64::max);
+    let span = (max_price - min_price).max(f64::EPSILON);
+    let max_speed = cand.iter().filter_map(|pid| metrics.get(format!("{}\u{0}{}", pid, model)).and_then(|m| {
+        let out = util::int_or(m.get("out"), 0); let ms = util::int_or(m.get("ms"), 0);
+        (out > 0 && ms > 0).then_some(out as f64 * 1000.0 / ms as f64)
+    })).fold(model_meta.map(|m| m.tps.max(1) as f64).unwrap_or(1.0), f64::max);
+
+    for pid in cand {
+        // 计算各项评分
+        let rec_m = recent
+            .get(&crate::pool::model_key(&pid, &model))
+            .and_then(|x| x.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let rec = if rec_m.len() >= 10 {
+            rec_m
+        } else {
+            recent
+                .get(&pid)
+                .and_then(|x| x.as_array())
+                .cloned()
+                .unwrap_or_default()
+        };
+        let ok_n = rec.iter().filter(|v| v.as_i64().unwrap_or(0) != 0).count();
+        let availability = (ok_n as f64 + 5.0) / (rec.len() as f64 + 10.0);
+
+        // 获取 upstream 信息
+        let upstream_name = if let Some(u) = crate::upstreams::get_upstream(&pid) {
+            util::str_or(u.get("name"), &pid)
+        } else {
+            pid.clone()
+        };
+
+        let priority = if let Some(u) = crate::upstreams::get_upstream(&pid) {
+            util::int_or(u.get("weight"), 10).max(1) as f64 / 100.0
+        } else {
+            0.1
+        };
+
+        let metric = metrics.get(format!("{}\u{0}{}", pid, model));
+        let measured_speed = metric.and_then(|m| {
+            let out = util::int_or(m.get("out"), 0); let ms = util::int_or(m.get("ms"), 0);
+            (out > 0 && ms > 0).then_some(out as f64 * 1000.0 / ms as f64)
+        });
+        let speed = measured_speed.or_else(|| model_meta.map(|m| m.tps as f64)).map(|v| (v / max_speed).clamp(0.0, 1.0)).unwrap_or(0.5);
+        let raw_price = prices.iter().find(|(id, _)| id == &pid).map(|(_, p)| *p).unwrap_or(0.0);
+        let cost = if raw_price <= 0.0 {
+            1.0
+        } else if min_price.is_finite() {
+            1.0 - ((raw_price - min_price) / span).clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+
+        let combined_score = weights.availability * availability
+            + weights.speed * speed
+            + weights.cost * cost
+            + weights.priority * priority;
+
+        scores.push(json!({
+            "upstream_id": pid,
+            "upstream_name": upstream_name,
+            "availability": util::round6(availability),
+            "speed": util::round6(speed),
+            "cost": util::round6(cost),
+            "priority": util::round6(priority),
+            "combined_score": util::round6(combined_score),
+        }));
+    }
+
+    scores.sort_by(|a, b| {
+        b.get("combined_score")
+            .and_then(|v| v.as_f64())
+            .partial_cmp(&a.get("combined_score").and_then(|v| v.as_f64()))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    json_resp(json!({"model": model, "weights": weights, "scores": scores}))
 }
 
 pub async fn poolmap(headers: &HeaderMap) -> Response {

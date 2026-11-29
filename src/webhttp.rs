@@ -4,7 +4,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::Value;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::RwLock;
+use std::sync::{Mutex, OnceLock, RwLock};
 
 pub const MAX_BODY: usize = 20 * 1024 * 1024;
 // 跟随 Cargo.toml：历史硬编码导致 1.7.x 各版资源 URL 不变，浏览器一直用旧缓存的 admin.js
@@ -331,6 +331,24 @@ struct HttpEntry {
 }
 
 static HTTP_CLIENTS: RwLock<Option<Vec<HttpEntry>>> = RwLock::new(None);
+static ROUTE_PROXY: OnceLock<Mutex<Option<(String, clash_core::SsProxyHandle)>>> = OnceLock::new();
+
+/// Installs one fail-closed Shadowsocks route for the main gateway.
+/// Channel-specific routing will be layered on this same client-cache key.
+pub async fn install_ss_route(ss_url: &str) -> Result<String, String> {
+    let handle = clash_core::start_shadowsocks_http_proxy(ss_url).await?;
+    let proxy = format!("http://{}", handle.addr());
+    let cell = ROUTE_PROXY.get_or_init(|| Mutex::new(None));
+    let mut guard = cell.lock().map_err(|_| "代理状态锁失败".to_string())?;
+    if let Some((_, old)) = guard.take() { old.stop(); }
+    *guard = Some((proxy.clone(), handle));
+    if let Ok(mut clients) = HTTP_CLIENTS.write() { *clients = None; }
+    Ok(proxy)
+}
+
+fn global_proxy() -> Option<String> {
+    ROUTE_PROXY.get().and_then(|cell| cell.lock().ok()).and_then(|g| g.as_ref().map(|v| v.0.clone()))
+}
 
 /// 实际生效的「连接池上限」（容量语义与 Python 一致：max(配置值, 账号数×并发+50)）。
 /// reqwest 没有全局硬上限，因此这个值仅作为容量水位展示与告警依据 —— 满负荷时
@@ -363,6 +381,11 @@ fn build_client(connect_to: i64) -> reqwest::Client {
         .tcp_nodelay(true);
     if connect_to > 0 {
         b = b.connect_timeout(std::time::Duration::from_secs(connect_to as u64));
+    }
+    if let Some(proxy) = global_proxy() {
+        if let Ok(p) = reqwest::Proxy::all(proxy) {
+            b = b.proxy(p);
+        }
     }
     b.build().unwrap_or_default()
 }

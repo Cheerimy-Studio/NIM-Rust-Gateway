@@ -452,8 +452,7 @@ pub fn chat_to_responses(chat: &Value, meta: &Value) -> Value {
     };
     let has_tool_calls = msg
         .get("tool_calls")
-        .map(|t| util::truthy(t))
-        .unwrap_or(false);
+        .is_some_and(util::truthy);
     if !text.is_empty() || !has_tool_calls {
         output.push(json!({
             "id": rand_id_value("msg_"),
@@ -507,7 +506,7 @@ pub fn chat_to_responses(chat: &Value, meta: &Value) -> Value {
         .into_iter()
         .flatten()
         .find(|v| util::truthy(v))
-        .map(|v| py_str(v))
+        .map(py_str)
         .unwrap_or_default();
     json!({
         "id": id,
@@ -841,7 +840,7 @@ pub fn chat_to_anthropic(chat: &Value) -> Value {
         Some(c) if c.is_string() => c.as_str().unwrap().to_string(),
         _ => flatten_content(&msg.get("content").cloned().unwrap_or(Value::Null)),
     };
-    let has_tool_calls = msg.get("tool_calls").map(|t| util::truthy(t)).unwrap_or(false);
+    let has_tool_calls = msg.get("tool_calls").is_some_and(util::truthy);
     if !text.is_empty() || !has_tool_calls {
         content.push(json!({"type": "text", "text": text}));
     }

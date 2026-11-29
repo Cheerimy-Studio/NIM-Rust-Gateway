@@ -124,6 +124,8 @@ async function loadMe() {
   ME = await api('me');
   const endpoint = $('#api-base');
   if (endpoint) endpoint.value = location.origin + '/v1';
+  const username = $('#ov-username'); if (username) username.textContent = ME.username || '-';
+  const email = $('#ov-email'); if (email) email.textContent = ME.email || '-';
   $('#ov-balance').textContent = rewardMoney(ME.balance);
   $('#ov-grant').textContent = '¥' + rewardMoney(ME.grant);
   $('#ov-grant-total').textContent = '¥' + rewardMoney(ME.grant_total);
@@ -667,8 +669,9 @@ function bindLoginTabs() {
     } catch (e) { lgErr('注册失败'); }
   };
   $('#forgot-go').onclick = async () => {
-    const email = $('#forgot-email').value.trim();
+    const email = $('#forgot-email').value.trim().toLowerCase();
     if (!email) { lgErr('请输入注册邮箱'); return; }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { lgErr('请输入正确的邮箱地址'); return; }
     try {
       const res = await fetch('api/user/forgot', {method: 'POST',
         headers: {'Content-Type': 'application/json'}, body: JSON.stringify({email: email})});
@@ -765,4 +768,29 @@ async function loadDevices() {
 }
 const deviceRefresh = document.getElementById('device-refresh');
 if (deviceRefresh) deviceRefresh.onclick = () => run(() => loadDevices());
+const passwordEdit = document.getElementById('password-edit');
+if (passwordEdit) passwordEdit.onclick = () => run(async () => {
+  const current = await window.NGW_UI.dialog({title: '修改密码', body: '请输入当前密码', input: {placeholder: '当前密码'}});
+  if (current === false || current === null) return;
+  const next = await window.NGW_UI.dialog({title: '修改密码', body: '请输入新密码（至少 6 位）', input: {placeholder: '新密码'}});
+  if (next === false || next === null) return;
+  if (next.length < 6) throw new Error('新密码至少 6 位');
+  await api('password', {method: 'POST', json: {current_password: current, new_password: next}});
+  userCsrfToken = '';
+  showLogin();
+  lgErr('密码已更新，请使用新密码登录');
+});
+const usernameEdit = document.getElementById('username-edit');
+if (usernameEdit) usernameEdit.onclick = () => run(async () => {
+  const next = prompt('请输入新的用户名（6-16 位字母、数字、下划线或横线）', ME?.username || '');
+  if (next === null) return;
+  const username = next.trim();
+  if (!/^[A-Za-z0-9_-]{6,16}$/.test(username)) throw new Error('用户名必须是 6-16 位字母、数字、下划线或横线');
+  const password = prompt('为安全起见，请输入当前密码');
+  if (password === null || password.length < 6) throw new Error('当前密码不正确');
+  const d = await api('user/username', {method: 'POST', json: {username, current_password: password}});
+  ME.username = d.username || username;
+  $('#ov-username').textContent = ME.username;
+  toast(d.message || '用户名已更新');
+});
 

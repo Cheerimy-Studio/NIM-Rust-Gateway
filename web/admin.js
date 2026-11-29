@@ -1957,14 +1957,65 @@ function autoAdd() {
   autoRender();
 }
 
+let ROUTING_GRAPH = null;
+const ROUTING_LAYOUT = 'ngw-routing-layout-v1';
+
+function graphLayout(graph) {
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(ROUTING_LAYOUT) || '{}'); } catch (e) {}
+  const groups = {upstream: [], chain: [], auto: [], model: []};
+  (graph.nodes || []).forEach(n => (groups[n.type] || groups.model).push(n));
+  const pos = {};
+  Object.entries(groups).forEach(([type, list]) => list.forEach((n, i) => {
+    const x = n.x ?? saved[n.id]?.x ?? ({upstream:30, chain:280, auto:530, model:780}[type] || 780);
+    const y = n.y ?? saved[n.id]?.y ?? 28 + (i % 8) * 58;
+    pos[n.id] = {x, y};
+  }));
+  return pos;
+}
+function saveGraphLayout(pos) { try { localStorage.setItem(ROUTING_LAYOUT, JSON.stringify(pos)); } catch (e) {} }
+function renderRoutingGraph(graph) {
+  const canvas = $('#routing-graph-canvas'); if (!canvas) return;
+  canvas.innerHTML = '';
+  const pos = graphLayout(graph); const nodes = graph.nodes || [], byId = Object.fromEntries(nodes.map(n => [n.id, n]));
+  const maxX = Math.max(860, ...Object.values(pos).map(p => p.x + 210));
+  canvas.style.width = maxX + 'px';
+  const edgeEls = [];
+  (graph.edges || []).forEach(e => {
+    const line = el('div', 'routing-graph-edge'); line.dataset.from = e.from; line.dataset.to = e.to; canvas.appendChild(line); edgeEls.push(line);
+  });
+  const redraw = () => edgeEls.forEach(line => {
+    const a = pos[line.dataset.from], b = pos[line.dataset.to]; if (!a || !b) return;
+    const dx = b.x - a.x - 130, dy = b.y - a.y; const len = Math.sqrt(dx * dx + dy * dy);
+    line.style.left = (a.x + 128) + 'px'; line.style.top = (a.y + 25) + 'px'; line.style.width = Math.max(10, len) + 'px'; line.style.transform = `rotate(${Math.atan2(dy, dx) * 180 / Math.PI}deg)`;
+  });
+  nodes.forEach(n => {
+    const node = el('div', 'routing-graph-node ' + (n.type || 'model')); node.dataset.id = n.id; node.style.left = pos[n.id].x + 'px'; node.style.top = pos[n.id].y + 'px';
+    node.append(el('b', '', n.label || n.id), el('small', '', n.type + (n.weight ? ' · 权重 ' + n.weight : '') + (n.tps ? ' · TPS ' + n.tps : '')));
+    let drag = null;
+    node.onpointerdown = ev => { ev.preventDefault(); node.setPointerCapture(ev.pointerId); drag = {x: ev.clientX, y: ev.clientY, ox: pos[n.id].x, oy: pos[n.id].y}; };
+    node.onpointermove = ev => { if (!drag) return; pos[n.id].x = Math.max(0, drag.ox + ev.clientX - drag.x); pos[n.id].y = Math.max(0, drag.oy + ev.clientY - drag.y); node.style.left = pos[n.id].x + 'px'; node.style.top = pos[n.id].y + 'px'; redraw(); };
+    node.onpointerup = () => { drag = null; saveGraphLayout(pos); };
+    canvas.appendChild(node);
+  });
+  redraw();
+  $('#routing-graph-save').onclick = guard(async () => { saveGraphLayout(pos); const layout = {...graph, nodes: nodes.map(n => ({...n, x: pos[n.id].x, y: pos[n.id].y}))}; await api('routing/graph', {method: 'POST', json: {graph: layout}}); toast('导图布局已保存'); });
+  $('#routing-graph-export').onclick = () => copyText(JSON.stringify({...graph, nodes: nodes.map(n => ({...n, x: pos[n.id].x, y: pos[n.id].y}))}, null, 2)).then(() => toast('导图 JSON 已复制')).catch(() => toast('复制失败', 'danger'));
+}
+async function loadRoutingGraph() { const graph = await run(() => api('routing/graph')); if (graph) { ROUTING_GRAPH = graph; renderRoutingGraph(graph); } }
+async function loadRoutingWeights() {
+  const w = await run(() => api('routing/weights')); if (!w) return;
+  for (const [k, v] of Object.entries(w)) { const input = $('#score-weight-' + k); if (input) input.value = v; }
+}
+
 async function loadRouting() {
   await chainLoadCandidates();
   const c = await run(() => api('settings'));
   if (!c) return;
   chainLoad(c.model_chains || '');
   AUTO_ROUTES = autoParse(c.auto_routes || '[]');
-  autoRender();
-  chainMapRender();
+  autoRender(); chainMapRender();
+  await Promise.all([loadRoutingGraph(), loadRoutingWeights()]);
 }
 
 function bindRouting() {
@@ -1988,6 +2039,20 @@ function bindRouting() {
   if (autoAddBtn) autoAddBtn.onclick = () => autoAdd();
   const autoSave = $('#auto-save-all');
   if (autoSave) autoSave.onclick = guard(autoSaveAll);
+  const graphRefresh = $('#routing-graph-refresh');
+  if (graphRefresh) graphRefresh.onclick = guard(loadRoutingGraph);
+  const weightSave = $('#score-weight-save');
+  if (weightSave) weightSave.onclick = guard(async () => {
+    const payload = {};
+    for (const k of ['cost', 'speed', 'availability', 'priority']) {
+      const n = Number($('#score-weight-' + k)?.value);
+      if (!Number.isFinite(n) || n < 0 || n > 1) throw new Error('评分权重必须在 0 到 1 之间');
+      payload[k] = n;
+    }
+    await api('routing/weights', {method: 'POST', json: payload});
+    await loadRoutingWeights();
+    toast('模型选择策略已保存');
+  });
 }
 
 // ---------------- 模型接入（上游模型 / 别名 / 上限） ----------------

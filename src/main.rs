@@ -590,6 +590,30 @@ async fn h_config_import(headers: HeaderMap, body: Bytes) -> Response {
     admin::config_import(&headers, body).await
 }
 
+async fn h_routing_weights_get(headers: HeaderMap) -> Response {
+    admin::routing_weights_get(&headers).await
+}
+
+async fn h_routing_weights_save(headers: HeaderMap, body: Bytes) -> Response {
+    admin::routing_weights_save(&headers, body).await
+}
+
+async fn h_routing_scores(headers: HeaderMap, raw_query: axum::extract::RawQuery) -> Response {
+    admin::routing_scores(&headers, raw_query.0).await
+}
+
+async fn h_routing_graph_get(headers: HeaderMap) -> Response {
+    admin::routing_graph_get(&headers).await
+}
+
+async fn h_routing_graph_save(headers: HeaderMap, body: Bytes) -> Response {
+    admin::routing_graph_save(&headers, body).await
+}
+
+async fn h_routing_graph_validate(headers: HeaderMap, body: Bytes) -> Response {
+    admin::routing_graph_validate(&headers, body).await
+}
+
 // ---------------------------------------------------------------- 用户面板
 
 async fn h_user_page() -> Response {
@@ -641,6 +665,14 @@ async fn h_user_session(headers: HeaderMap) -> Response {
 
 async fn h_user_me(headers: HeaderMap) -> Response {
     user_api::me(&headers).await
+}
+
+async fn h_user_username_change(headers: HeaderMap, body: Bytes) -> Response {
+    user_api::username_change(&headers, body).await
+}
+
+async fn h_user_password_change(headers: HeaderMap, body: Bytes) -> Response {
+    user_api::password_change(&headers, body).await
 }
 
 async fn h_user_sign_status(headers: HeaderMap) -> Response {
@@ -1195,6 +1227,12 @@ async fn main() {
             init_http(c);
         }
     }
+    if let Ok(ss_url) = std::env::var("NGW_CLASH_SS_URL") {
+        match webhttp::install_ss_route(&ss_url).await {
+            Ok(proxy) => eprintln!("[clash] 内置 Shadowsocks route 已启用: {}", proxy),
+            Err(e) => eprintln!("[clash] route 启用失败，拒绝静默直连: {}", e),
+        }
+    }
     store_ref.flush();
     queue::clear(); // 重启前的请求已不存在，不能保留幽灵队列。
 
@@ -1346,6 +1384,10 @@ fn build_router() -> Router {
         .route("/api/queue", get(h_queue_list).post(h_queue_clear))
         .route("/api/upstreams", get(h_upstreams_list).post(h_upstreams_save))
         .route("/api/upstreams/delete", post(h_upstreams_delete))
+        .route("/api/routing/weights", get(h_routing_weights_get).post(h_routing_weights_save))
+        .route("/api/routing/scores", get(h_routing_scores))
+        .route("/api/routing/graph", get(h_routing_graph_get).post(h_routing_graph_save))
+        .route("/api/routing/graph/validate", post(h_routing_graph_validate))
         .route("/api/logs", get(h_logs))
         .route("/api/logs/clear", post(h_logs_clear))
         .route("/api/analytics", get(h_analytics))
@@ -1388,6 +1430,8 @@ fn build_router() -> Router {
         .route("/api/user/logout", post(h_user_logout))
         .route("/api/user/session", get(h_user_session))
         .route("/api/user/me", get(h_user_me))
+        .route("/api/user/username", post(h_user_username_change))
+        .route("/api/user/password", post(h_user_password_change))
     .route("/api/user/sign", get(h_user_sign_status).post(h_user_sign))
     .route("/api/user/wallet", get(h_user_wallet))
     .route("/api/user/register", post(h_user_register))

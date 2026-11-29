@@ -146,6 +146,80 @@ pub fn get_user_by_id(user_id: &str) -> Option<Value> {
         })
 }
 
+/// 修改用户名并兼容历史邮箱账号：旧账号的邮箱会先迁移到 email 字段，避免改名后丢失找回密码能力。
+pub fn change_username(user_id: &str, username: &str, current_password: &str) -> Result<String, String> {
+    let username = validate_username(username)?;
+    if current_password.chars().count() < 6 {
+        return Err("当前密码不正确".into());
+    }
+    let mut result = Err("用户不存在或已停用".to_string());
+    store().update(|db| {
+        let Some(arr) = db.get_mut("users").and_then(Value::as_array_mut) else { return; };
+        let Some(index) = arr.iter().position(|u| util::str_or(u.get("id"), "") == user_id) else { return; };
+        let user = arr[index].clone();
+        if !user.get("enabled").map(util::truthy).unwrap_or(false) {
+            result = Err("用户不存在或已停用".into());
+            return;
+        }
+        let hash = util::str_or(user.get("password_hash"), "");
+        if hash.is_empty() || !crate::store::verify_password(current_password, &hash) {
+            result = Err("当前密码不正确".into());
+            return;
+        }
+        if arr.iter().enumerate().any(|(i, u)| i != index && util::str_or(u.get("username"), "").eq_ignore_ascii_case(&username)) {
+            result = Err("用户名已存在".into());
+            return;
+        }
+        let legacy_email = email_of(&user);
+        if let Some(obj) = arr[index].as_object_mut() {
+            if !legacy_email.is_empty() {
+                obj.entry("email".to_string()).or_insert(Value::from(legacy_email));
+            }
+            obj.insert("username".into(), Value::from(username.clone()));
+            obj.insert("updated_at".into(), Value::from(util::now_i()));
+            result = Ok(username.clone());
+        }
+    });
+    result
+}
+
+/// 登录后修改密码。成功后递增密码纪元，使旧会话与旧重置链接全部失效。
+pub fn change_password(user_id: &str, current_password: &str, new_password: &str) -> Result<(), String> {
+    if new_password.chars().count() < 6 {
+        return Err("新密码至少 6 位".into());
+    }
+    let mut result = Err("用户不存在或已停用".to_string());
+    store().update(|db| {
+        let mut changed = false;
+        {
+            let Some(arr) = db.get_mut("users").and_then(Value::as_array_mut) else { return; };
+            let Some(user) = arr.iter_mut().find(|u| util::str_or(u.get("id"), "") == user_id) else { return; };
+            if !user.get("enabled").map(util::truthy).unwrap_or(false) {
+                return;
+            }
+            let hash = util::str_or(user.get("password_hash"), "");
+            if hash.is_empty() || !crate::store::verify_password(current_password, &hash) {
+                result = Err("当前密码不正确".into());
+                return;
+            }
+            let next_epoch = util::int_or(user.get("pw_epoch"), 0).saturating_add(1);
+            if let Some(obj) = user.as_object_mut() {
+                obj.insert("password_hash".into(), Value::from(crate::store::hash_password(new_password)));
+                obj.insert("pw_epoch".into(), json!(next_epoch));
+                obj.insert("updated_at".into(), Value::from(util::now_i()));
+                changed = true;
+            }
+        }
+        if changed {
+            if let Some(resets) = db.get_mut("pw_resets").and_then(Value::as_array_mut) {
+                resets.retain(|r| util::str_or(r.get("uid"), "") != user_id);
+            }
+            result = Ok(());
+        }
+    });
+    result
+}
+
 fn find_user_mut<'a>(arr: &'a mut Vec<Value>, user_id: &str) -> Option<&'a mut Value> {
     arr.iter_mut().find(|u| util::str_or(u.get("id"), "") == user_id)
 }

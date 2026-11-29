@@ -165,6 +165,13 @@ a{text-decoration:none}
 .sec-nav a.danger{color:#dc2626}
 .sec-nav a.danger:hover{border-color:#f3b4b4;background:#fff5f5}
 #pane-settings .card[id]{scroll-margin-top:64px}
+.routing-graph{position:relative;min-height:360px;overflow:auto;border:1px solid #e5ebf4;border-radius:12px;background:radial-gradient(circle at 15% 20%,#f5f8ff 0,#fff 42%),#fff;padding:18px}
+.routing-graph-canvas{position:relative;min-width:860px;min-height:320px}
+.routing-graph-edge{position:absolute;height:2px;transform-origin:0 50%;background:#cbd7ea;pointer-events:none;opacity:.9}
+.routing-graph-node{position:absolute;min-width:126px;max-width:190px;padding:9px 11px;border:1px solid #dce5f2;border-radius:10px;background:#fff;box-shadow:0 3px 10px rgba(30,55,100,.08);cursor:grab;user-select:none;z-index:2}
+.routing-graph-node:active{cursor:grabbing}.routing-graph-node b{display:block;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.routing-graph-node small{display:block;color:#8492a6;font-size:10.5px;margin-top:3px}
+.routing-graph-node.upstream{border-left:4px solid #3b82f6}.routing-graph-node.model{border-left:4px solid #10b981}.routing-graph-node.chain{border-left:4px solid #8b5cf6}.routing-graph-node.auto{border-left:4px solid #f59e0b}
+.routing-graph-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.routing-graph-toolbar .form-range{width:140px}.routing-graph-legend{display:flex;gap:10px;flex-wrap:wrap;font-size:11px;color:#64748b}.routing-graph-legend i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px}.routing-graph-json{font-family:ui-monospace,monospace;font-size:11px;min-height:130px}
 #pane-catalog .table-responsive{max-height:68vh;overflow:auto}
 #pane-catalog thead th{position:sticky;top:0;z-index:2;box-shadow:inset 0 -1px 0 var(--line)}
 #pane-catalog #cat-rows td:nth-child(2){white-space:nowrap}
@@ -826,6 +833,29 @@ code{background:#f5f7fb;border:1px solid #e8edf5;border-radius:5px;padding:1px 5
   <h2 class="pane-title">模型路由</h2>
   <div class="hint mb-3">一个页面管理两类对外名字：路由链路负责故障回退与轮询；Auto 虚拟模型按内容分支选择目标，每个 Auto 都有自己的价格。</div>
   <div class="route-stats" id="route-stats"></div>
+  <div class="card mb-3" id="sec-routing-graph">
+    <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+      <span><i class="bi bi-diagram-3 me-2 text-muted"></i>路由聚合导图</span>
+      <div class="routing-graph-toolbar">
+        <button class="btn btn-sm btn-outline-secondary" id="routing-graph-refresh" type="button">刷新</button>
+        <button class="btn btn-sm btn-outline-secondary" id="routing-graph-export" type="button">导出 JSON</button>
+        <button class="btn btn-sm btn-primary" id="routing-graph-save" type="button">保存布局</button>
+      </div>
+    </div>
+    <div class="card-body">
+      <div class="form-text mb-2">蓝色为渠道，绿色为模型，紫色为降级链，橙色为 Auto。拖动节点只保存布局，不改变现有业务配置；业务关系仍通过下方编辑器维护。</div>
+      <div class="routing-graph-legend mb-2"><span><i style="background:#3b82f6"></i>渠道</span><span><i style="background:#10b981"></i>模型</span><span><i style="background:#8b5cf6"></i>链路</span><span><i style="background:#f59e0b"></i>Auto</span></div>
+      <div class="routing-graph" id="routing-graph"><div class="routing-graph-canvas" id="routing-graph-canvas"></div></div>
+      <div class="row g-2 mt-3 align-items-end">
+        <div class="col-6 col-md-2"><label class="form-label small">成本权重</label><input id="score-weight-cost" class="form-control form-control-sm" type="number" min="0" max="1" step=".05"></div>
+        <div class="col-6 col-md-2"><label class="form-label small">速度权重</label><input id="score-weight-speed" class="form-control form-control-sm" type="number" min="0" max="1" step=".05"></div>
+        <div class="col-6 col-md-2"><label class="form-label small">可用性权重</label><input id="score-weight-availability" class="form-control form-control-sm" type="number" min="0" max="1" step=".05"></div>
+        <div class="col-6 col-md-2"><label class="form-label small">优先级权重</label><input id="score-weight-priority" class="form-control form-control-sm" type="number" min="0" max="1" step=".05"></div>
+        <div class="col-auto"><button class="btn btn-sm btn-outline-primary" id="score-weight-save" type="button">保存选择策略</button></div>
+        <div class="col"><span class="form-text">权重会自动归一化；没有历史速度样本时使用模型 TPS 标注。</span></div>
+      </div>
+    </div>
+  </div>
   <div class="card mb-3" id="sec-chains">
     <div class="card-header d-flex justify-content-between align-items-center">
       <span><i class="bi bi-diagram-3 me-2 text-muted"></i>路由链路</span>
