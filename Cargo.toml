@@ -1,6 +1,6 @@
 [package]
 name = "nim-gateway"
-version = "1.8.12"
+version = "1.8.20"
 edition = "2021"
 
 [dependencies]

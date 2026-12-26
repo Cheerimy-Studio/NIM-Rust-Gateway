@@ -131,7 +131,6 @@ const LOADERS = {
   import: () => loadUpstreams(),
   catalog: () => loadCatalog(),
   routing: () => loadRouting(),
-  client01: () => loadClient01(),
   tokens: () => loadTokens(),
   intercept: () => loadIntercept(),
   logs: () => loadLogs(),
@@ -235,7 +234,7 @@ async function loadPoolMap() {
 
 // ---------------------------------------------------------------- 调用看板
 let anDays = 7;
-const AN_COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#ef4444', '#06b6d4', '#ec4899', '#84cc16'];
+const AN_COLORS = ['#B77D1E', '#2E7D52', '#C98B22', '#966317', '#B43A2B', '#D2A24C', '#B45309', '#7A520B'];
 
 const anFmtNum = n => n >= 1e8 ? (n / 1e8).toFixed(1).replace(/\.0$/, '') + '亿'
   : n >= 1e4 ? (n / 1e4).toFixed(1).replace(/\.0$/, '') + '万' : String(n);
@@ -1368,7 +1367,7 @@ const SET_FIELDS = [
   ['set-uachk', 'update_auto_check_hours'],
   ['set-user', 'admin_username'], ['set-mwl', 'model_whitelist'], ['set-mbl', 'model_blacklist'],
   ['set-pover', 'param_overrides'],
-  ['set-origin', 'public_origin'], ['set-trusted', 'trusted_proxies'],
+  ['set-origin', 'public_origin'],
   ['set-allowed-origins', 'allowed_origins'],
   ['set-smax', 'session_log_max'],
   ['set-trmax', 'training_log_max'],
@@ -2325,7 +2324,6 @@ async function loadSettings() {
   $('#set-breaker').checked = !!c.breaker_enabled;
   $('#set-herr').checked = !!c.hide_upstream_errors;
   $('#set-mhide').checked = !!c.hide_mapped_names;
-  $('#set-deviceon').checked = c.device_login_enabled !== false;
   $('#set-watchdog').checked = !!c.watchdog_enabled;
   $('#set-signen').checked = !!c.sign_enabled;
   $('#set-smtp-host').value = c.smtp_host || '';
@@ -2359,7 +2357,6 @@ function bindSettings() {
     config.breaker_enabled = $('#set-breaker').checked;
     config.hide_upstream_errors = $('#set-herr').checked;
     config.hide_mapped_names = $('#set-mhide').checked;
-    config.device_login_enabled = $('#set-deviceon').checked;
     config.watchdog_enabled = $('#set-watchdog').checked;
     config.sign_enabled = $('#set-signen').checked;
   config.smtp_host = $('#set-smtp-host').value;
@@ -2692,498 +2689,13 @@ $('#btn-rollback').onclick = guard(async () => {
 });
 
 
-// ---------------------------------------------------------------- 01Code 客户端
-const C01_PLACEMENTS = {modal: '居中弹窗', corner: '右下角', inline: '对话内', tool: '工具调用下'};
-let C01 = {ads: [], config: {}, stats: {totals: {}, ads: []}};
-
-function c01Pill(text, cls) {
-  return '<span class="c01-pill ' + (cls || '') + '">' + esc(text) + '</span>';
-}
-function c01AdState(ad) {
-  const now = Math.floor(Date.now() / 1000);
-  if (!ad.enabled) return ['已停用', 'off'];
-  if (ad.starts_at && now < ad.starts_at) return ['未开始', 'warn'];
-  if (ad.ends_at && now > ad.ends_at) return ['已结束', 'off'];
-  return ['生效中', 'on'];
-}
-function c01ShortTime(ts) {
-  if (!ts) return '';
-  const d = new Date(ts * 1000);
-  return d.toLocaleString('zh-CN', {month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'});
-}
-function c01WindowText(ad) {
-  if (!ad.starts_at && !ad.ends_at) return '不限';
-  return (ad.starts_at ? c01ShortTime(ad.starts_at) : '现在') + ' → ' + (ad.ends_at ? c01ShortTime(ad.ends_at) : '不限');
-}
-function c01FreqText(ad) {
-  const cd = Number(ad.cooldown_secs) || 0;
-  const cdText = cd >= 86400 ? (cd / 86400) + ' 天' : cd >= 3600 ? (cd / 3600) + ' 小时' : cd + ' 秒';
-  return '权重 ' + (ad.weight || 1) + ' · 最多 ' + (ad.max_displays || 1) + ' 次 · 冷却 ' + cdText;
-}
-function c01FreqShort(ad) {
-  const cd = Number(ad.cooldown_secs) || 0;
-  const cdText = cd >= 86400 ? (cd / 86400) + '天' : cd >= 3600 ? (cd / 3600) + '时' : cd + '秒';
-  return '×' + (ad.weight || 1) + ' · ' + (ad.max_displays || 1) + ' 次 · ' + cdText;
-}
-function c01TargetText(ad) {
-  const models = ad.models || [];
-  if (ad.free_only && models.length) return '免费 · ' + models.length + ' 个';
-  if (ad.free_only) return '仅免费';
-  if (models.length) return models.length + ' 个模型';
-  return '全部';
-}
-function c01DateInput(ts) {
-  if (!ts) return '';
-  const d = new Date(ts * 1000);
-  const p = n => String(n).padStart(2, '0');
-  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + 'T' + p(d.getHours()) + ':' + p(d.getMinutes());
-}
-function c01DateTs(v) {
-  if (!v) return 0;
-  const t = new Date(v).getTime();
-  return Number.isFinite(t) ? Math.max(0, Math.floor(t / 1000)) : 0;
-}
-
-async function loadClient01() {
-  await chainLoadCandidates();
-  const d = await run(() => api('client01'));
-  if (!d) return;
-  C01 = {ads: d.ads || [], config: d.config || {}, stats: d.stats || {totals: {}, ads: []}};
-  renderC01Stats();
-  renderC01Analytics();
-  renderC01Ads();
-  fillC01Config();
-}
-
-function renderC01Stats() {
-  const box = $('#c01-stats');
-  if (!box) return;
-  const c = C01.config || {};
-  const now = Math.floor(Date.now() / 1000);
-  const ads = C01.ads || [];
-  const active = ads.filter(a => a.enabled && (!a.starts_at || a.starts_at <= now) && (!a.ends_at || a.ends_at >= now)).length;
-  const freeCount = splitNames(c.free_models || '').length;
-  const pay = Math.round((Number(c.discount_ratio) || 1) * 100);
-  const off = Math.max(0, 100 - pay);
-  const benefitOn = !!c.attest_enabled;
-  const cards = [
-    ['广告接口', c.ads_enabled ? '已启用' : '已关闭', ads.length + ' 条 · ' + ((C01.stats && C01.stats.totals && C01.stats.totals.impressions) || 0) + ' 次曝光', c.ads_enabled ? 'accent' : '', 'bi-badge-ad'],
-    ['防伪验证', c.attest_enabled ? '已开启' : '未开启', c.secret_set ? '共享密钥已配置' : '未配置共享密钥', c.attest_enabled ? 'green' : 'amber', 'bi-shield-check'],
-    ['设备登录', c.device_login_enabled ? '已开启' : '已关闭', c.public_origin || '未配置公网入口', c.device_login_enabled ? 'accent' : '', 'bi-phone'],
-    ['官方客户端优惠', benefitOn && off > 0 ? off + '%' : (benefitOn ? '原价' : '未启用'),
-      benefitOn ? (pay < 100 ? '支付 ' + pay + '% · ' + freeCount + ' 个限免' : '未开启折扣') : '需开启设备签名与 attest',
-      benefitOn && off > 0 ? 'green' : '', 'bi-percent'],
-  ];
-  box.innerHTML = '';
-  for (const [label, val, sub, tone, icon] of cards) {
-    const col = el('div', 'col-6 col-xl-3');
-    const stat = el('div', 'card stat h-100 ' + tone);
-    const lbl = el('div', 'd-flex align-items-center gap-2 stat-lbl');
-    lbl.append(el('i', 'bi ' + icon), el('span', 'lbl', label));
-    stat.append(lbl, el('div', 'num', String(val)), el('div', 'sub', sub));
-    col.appendChild(stat);
-    box.appendChild(col);
-  }
-}
-
-function renderC01Analytics() {
-  const stats = C01.stats || {totals: {}, ads: []};
-  const rows = stats.ads || [];
-  const total = Number(stats.totals && stats.totals.impressions) || 0;
-  const pie = rows.filter(r => Number(r.impressions) > 0).map(r => ({name: r.title || r.id, count: Number(r.impressions)}));
-  if ($('#c01-ad-pie')) anDonut($('#c01-ad-pie'), pie, '次曝光', '暂无曝光');
-  const tb = $('#c01-stat-rows');
-  if (!tb) return;
-  tb.innerHTML = '';
-  $('#c01-stat-empty').classList.toggle('d-none', rows.length > 0);
-  for (const r of rows) {
-    const tr = el('tr');
-    const name = el('td');
-    name.innerHTML = '<div class="c01-ad-title">' + esc(r.title || r.id) + '</div>' +
-      '<div class="c01-ad-sub">' + esc(r.id || '') + '</div>';
-    const imp = el('td', 'text-end');
-    const share = total > 0 ? (Number(r.impressions) / total * 100) : 0;
-    imp.innerHTML = '<div>' + Number(r.impressions || 0).toLocaleString('zh-CN') + '</div>' +
-      '<div class="c01-mini-bar"><i style="width:' + Math.max(0, Math.min(100, share)).toFixed(1) + '%"></i></div>';
-    const uniq = el('td', 'text-end', Number(r.unique || 0).toLocaleString('zh-CN'));
-    const clicks = el('td', 'text-end', Number(r.clicks || 0).toLocaleString('zh-CN'));
-    const ctr = el('td', 'text-end', (Number(r.ctr) || 0).toFixed(2) + '%');
-    const closes = el('td', 'text-end text-muted', Number(r.closes || 0).toLocaleString('zh-CN'));
-    tr.append(name, imp, uniq, clicks, ctr, closes);
-    tb.appendChild(tr);
-  }
-}
-
-function renderC01Ads() {
-  const tb = $('#c01-ad-rows');
-  if (!tb) return;
-  tb.innerHTML = '';
-  const ads = C01.ads || [];
-  $('#c01-ad-empty').classList.toggle('d-none', ads.length > 0);
-  ads.forEach((ad, index) => {
-    const [state, tone] = c01AdState(ad);
-    const tr = el('tr');
-    const st = el('td');
-    st.innerHTML = c01Pill(state, tone);
-    const info = el('td');
-    info.innerHTML = '<div class="c01-ad-title">' + esc(ad.title || '(未命名)') + '</div>' +
-      '<div class="c01-ad-sub">' + esc(ad.id || '') + '</div>';
-    const place = el('td');
-    place.innerHTML = c01Pill(C01_PLACEMENTS[ad.placement] || ad.placement || '居中弹窗', 'info');
-    const target = el('td');
-    target.innerHTML = '<span class="small">' + esc(c01TargetText(ad)) + '</span>';
-    const freq = el('td');
-    freq.title = c01FreqText(ad);
-    freq.innerHTML = '<span class="small text-muted">' + esc(c01FreqShort(ad)) + '</span>';
-    const win = el('td');
-    win.innerHTML = '<span class="small text-muted">' + esc(c01WindowText(ad)) + '</span>';
-    const ops = el('td', 'text-end');
-    const opsRow = el('div', 'd-flex justify-content-end gap-1');
-    const edit = el('button', 'btn btn-sm btn-outline-secondary', '编辑');
-    const copy = el('button', 'btn btn-sm btn-outline-secondary', '复制');
-    const toggle = el('button', 'btn btn-sm btn-outline-secondary', ad.enabled ? '停用' : '启用');
-    const del = el('button', 'btn btn-sm btn-outline-danger', '删除');
-    edit.type = copy.type = toggle.type = del.type = 'button';
-    edit.onclick = () => c01OpenAdEditor(index);
-    copy.onclick = guard(async () => {
-      const clone = JSON.parse(JSON.stringify(ad));
-      let id = (ad.id || 'ad') + '-copy';
-      let n = 2;
-      while ((C01.ads || []).some(a => a.id === id)) id = (ad.id || 'ad') + '-copy' + (n++);
-      clone.id = id;
-      clone.title = (ad.title || '') + '（副本）';
-      await c01SaveAds((C01.ads || []).concat([clone]));
-      toast('已复制广告');
-    });
-    toggle.onclick = guard(async () => {
-      const next = (C01.ads || []).map((a, i) => i === index ? Object.assign({}, a, {enabled: !a.enabled}) : a);
-      await c01SaveAds(next);
-    });
-    del.onclick = guard(async () => {
-      if (!await uiConfirm('删除广告「' + (ad.title || ad.id) + '」？客户端将不再收到它。', {danger: true, okText: '删除'})) return;
-      await c01SaveAds((C01.ads || []).filter((_, i) => i !== index));
-      toast('广告已删除');
-    });
-    opsRow.append(edit, copy, toggle, del);
-    ops.appendChild(opsRow);
-    tr.append(st, info, place, target, freq, win, ops);
-    tb.appendChild(tr);
-  });
-}
-
-async function c01SaveAds(next) {
-  const d = await api('client01/ads', {method: 'POST', json: {ads: next}});
-  C01 = {ads: d.ads || [], config: d.config || C01.config, stats: d.stats || C01.stats};
-  renderC01Ads();
-  renderC01Stats();
-  renderC01Analytics();
-}
-
-function renderC01FreeChips() {
-  const box = $('#c01-free-chips');
-  const area = $('#c01-free-models');
-  if (!box || !area) return;
-  const names = splitNames(area.value);
-  box.innerHTML = '';
-  for (const name of names) {
-    const chip = el('span', 'c01-model-chip');
-    chip.appendChild(el('span', '', name));
-    const x = el('button', '', '×');
-    x.type = 'button';
-    x.title = '移除 ' + name;
-    x.onclick = () => {
-      area.value = splitNames(area.value).filter(n => n !== name).join(String.fromCharCode(10));
-      renderC01FreeChips();
-      updateC01BenefitPreview();
-    };
-    chip.appendChild(x);
-    box.appendChild(chip);
-  }
-}
-
-function updateC01BenefitPreview() {
-  const pay = Number($('#c01-discount').value);
-  const off = Math.max(0, Math.round(100 - (Number.isFinite(pay) ? pay : 100)));
-  const names = splitNames($('#c01-free-models').value);
-  const gold = $('#c01-benefit-gold');
-  const green = $('#c01-benefit-green');
-  const note = $('#c01-benefit-note');
-  if (gold) gold.style.display = names.length ? '' : 'none';
-  if (green) {
-    green.style.display = off > 0 ? '' : 'none';
-    green.textContent = off + '%';
-  }
-  if (note) {
-    const parts = [];
-    if (names.length) parts.push(names.length + ' 个模型显示金色「限免」');
-    if (off > 0) parts.push('其他付费模型显示绿色「' + off + '%」折扣');
-    const enabled = $('#c01-attest-enabled') && $('#c01-attest-enabled').checked;
-    const body = parts.length ? '客户端：' + parts.join('；') + '。' : '未开启 01Code 优惠。';
-    note.textContent = enabled ? body : '开启设备签名与 attest 后生效。' + body;
-  }
-}
-
-function fillC01Config() {
-  const c = C01.config || {};
-  const set = (id, val) => { const n = $(id); if (n) n.value = val; };
-  const check = (id, val) => { const n = $(id); if (n) n.checked = !!val; };
-  check('#c01-ads-enabled', c.ads_enabled);
-  check('#c01-free-only', c.ads_free_only);
-  check('#c01-attest-enabled', c.attest_enabled);
-  set('#c01-discount', Math.round((Number(c.discount_ratio) || 1) * 100));
-  set('#c01-minver', c.discount_min_version || '');
-  set('#c01-free-models', c.free_models || '');
-  set('#c01-secret', '');
-  check('#c01-secret-clear', false);
-  $('#c01-secret-state').textContent = c.secret_set ? '已配置（留空保持不变）' : '未配置';
-  $('#c01-secret-state').className = 'form-text mb-0 ' + (c.secret_set ? 'text-success' : 'text-muted');
-  $('#c01-device-state').textContent = c.device_login_enabled ? '已开启' : '已关闭';
-  $('#c01-origin').textContent = c.public_origin || '未配置';
-  $('#c01-save-state').textContent = '';
-  renderC01FreeChips();
-  updateC01BenefitPreview();
-}
-
-function c01OpenAdEditor(index) {
-  const editing = Number.isInteger(index) && index >= 0;
-  const src = editing ? (C01.ads[index] || {}) : {};
-  const ad = Object.assign({
-    id: '', title: '', body: '', badge: '推荐', cta: '了解详情', url: 'https://ai.gzmath.cn',
-    accent: '#315FE9', weight: 1, max_displays: 1, cooldown_secs: 86400, dismiss_secs: 0,
-    starts_at: 0, ends_at: 0, min_version: '', placement: 'modal', free_only: false,
-    models: [], image: '', layout: 'card', image_ratio: 'wide', enabled: true,
-  }, src);
-  const wrap = el('div');
-  wrap.innerHTML =
-    '<div class="c01-preview-wrap"><div class="c01-preview-lbl">客户端预览 · ' + (C01_PLACEMENTS[ad.placement] || '居中弹窗') + '</div>' +
-      '<div class="c01-preview" id="c01-preview"><div class="bar"></div><div class="in">' +
-        '<img id="c01p-image" class="c01-preview-img" alt="" hidden>' +
-        '<span class="badge" id="c01p-badge"></span><div class="ttl" id="c01p-title"></div><div class="bd" id="c01p-body"></div>' +
-        '<div class="foot"><span class="cta" id="c01p-cta"></span><span class="from">来自言灵中转</span></div>' +
-      '</div></div></div>' +
-    '<div class="c01-form-grid">' +
-      '<div class="c01-form-sec">基础信息</div>' +
-      '<div><label for="c01f-id">广告 ID</label><input class="form-control form-control-sm font-monospace" id="c01f-id" maxlength="64" placeholder="01code-discount-2026-11"></div>' +
-      '<div><label for="c01f-title">标题</label><input class="form-control form-control-sm" id="c01f-title" maxlength="40" placeholder="不超过 28 个汉字"></div>' +
-      '<div class="full"><label for="c01f-body">正文</label><textarea class="form-control form-control-sm" id="c01f-body" rows="3" maxlength="240" placeholder="纯文本，不使用 HTML"></textarea></div>' +
-      '<div><label for="c01f-badge">小标签</label><input class="form-control form-control-sm" id="c01f-badge" maxlength="16" placeholder="推荐"></div>' +
-      '<div><label for="c01f-cta">按钮文案</label><input class="form-control form-control-sm" id="c01f-cta" maxlength="12" placeholder="了解详情"></div>' +
-      '<div class="full"><label for="c01f-url">跳转链接</label><input class="form-control form-control-sm font-monospace" id="c01f-url" placeholder="https://ai.gzmath.cn，留空则按钮为「知道了」"></div>' +
-      '<div class="c01-form-sec">展示样式</div>' +
-      '<div class="full"><label for="c01f-image">广告图片</label><input class="form-control form-control-sm font-monospace" id="c01f-image" placeholder="https://cdn.example.com/ad.png，留空为纯文本卡片"></div>' +
-      '<div><label for="c01f-layout">版式</label><select class="form-select form-select-sm" id="c01f-layout"><option value="card">卡片 · 图片在上</option><option value="compact">紧凑 · 小图</option><option value="text">纯文本</option></select></div>' +
-      '<div><label for="c01f-ratio">图片比例</label><select class="form-select form-select-sm" id="c01f-ratio"><option value="wide">宽图 16:9</option><option value="square">方图 1:1</option><option value="banner">横幅 3:1</option></select></div>' +
-      '<div><label for="c01f-accent">主色</label><div class="d-flex gap-2"><input type="color" class="form-control form-control-color" id="c01f-accent-color" value="#315FE9" title="选择主色"><input class="form-control form-control-sm font-monospace" id="c01f-accent" maxlength="7"></div></div>' +
-      '<div><label for="c01f-placement">展示位置</label><select class="form-select form-select-sm" id="c01f-placement">' +
-        Object.entries(C01_PLACEMENTS).map(([k, v]) => '<option value="' + k + '">' + v + '</option>').join('') + '</select></div>' +
-      '<div class="c01-form-sec">投放规则</div>' +
-      '<div><label for="c01f-weight">权重</label><input type="number" min="1" max="100" class="form-control form-control-sm" id="c01f-weight"></div>' +
-      '<div><label for="c01f-max">每设备最多次数</label><input type="number" min="1" max="1000" class="form-control form-control-sm" id="c01f-max"></div>' +
-      '<div><label for="c01f-cooldown">冷却 · 秒</label><input type="number" min="60" max="2592000" class="form-control form-control-sm" id="c01f-cooldown"></div>' +
-      '<div><label for="c01f-dismiss">右下角自动收起 · 秒</label><input type="number" min="0" max="300" class="form-control form-control-sm" id="c01f-dismiss" placeholder="0 = 手动关闭"></div>' +
-      '<div><label for="c01f-start">开始时间</label><input type="datetime-local" class="form-control form-control-sm" id="c01f-start"></div>' +
-      '<div><label for="c01f-end">结束时间</label><input type="datetime-local" class="form-control form-control-sm" id="c01f-end"></div>' +
-      '<div><label for="c01f-minver">最低客户端版本</label><input class="form-control form-control-sm font-monospace" id="c01f-minver" placeholder="留空不限"></div>' +
-      '<div><label>投放模型</label><div class="d-flex gap-1"><input class="form-control form-control-sm font-monospace" id="c01f-models" placeholder="留空 = 全部模型"><button class="btn btn-sm btn-outline-secondary" id="c01f-models-pick" type="button">选择</button></div></div>' +
-      '<div class="full d-flex flex-wrap gap-4 pt-1">' +
-        '<div class="form-check form-switch"><input class="form-check-input" type="checkbox" id="c01f-free"><label class="form-check-label small" for="c01f-free">仅免费模型展示</label></div>' +
-        '<div class="form-check form-switch"><input class="form-check-input" type="checkbox" id="c01f-enabled"><label class="form-check-label small" for="c01f-enabled">启用这条广告</label></div>' +
-      '</div>' +
-    '</div>' +
-    '<div class="c01-form-actions"><button class="btn btn-sm btn-outline-secondary" id="c01f-cancel" type="button">取消</button><button class="btn btn-sm btn-primary" id="c01f-save" type="button">' + (editing ? '保存广告' : '创建广告') + '</button></div>';
-
-  const panel = uiPanel((editing ? '编辑广告 · ' : '新建广告 · ') + (ad.title || '未命名'), wrap);
-  const val = id => $(id).value;
-  const setVal = (id, v) => { $(id).value = v == null ? '' : v; };
-  setVal('#c01f-id', ad.id);
-  setVal('#c01f-title', ad.title);
-  setVal('#c01f-body', ad.body);
-  setVal('#c01f-badge', ad.badge);
-  setVal('#c01f-cta', ad.cta);
-  setVal('#c01f-url', ad.url);
-  setVal('#c01f-image', ad.image || '');
-  setVal('#c01f-layout', ad.layout || 'card');
-  setVal('#c01f-ratio', ad.image_ratio || 'wide');
-  setVal('#c01f-accent', ad.accent || '#315FE9');
-  $('#c01f-accent-color').value = /^#[0-9a-fA-F]{6}$/.test(ad.accent || '') ? ad.accent : '#315FE9';
-  setVal('#c01f-placement', ad.placement || 'modal');
-  setVal('#c01f-weight', ad.weight || 1);
-  setVal('#c01f-max', ad.max_displays || 1);
-  setVal('#c01f-cooldown', ad.cooldown_secs || 86400);
-  setVal('#c01f-dismiss', ad.dismiss_secs || 0);
-  setVal('#c01f-start', c01DateInput(ad.starts_at));
-  setVal('#c01f-end', c01DateInput(ad.ends_at));
-  setVal('#c01f-minver', ad.min_version || '');
-  setVal('#c01f-models', (ad.models || []).join(', '));
-  $('#c01f-free').checked = !!ad.free_only;
-  $('#c01f-enabled').checked = ad.enabled !== false;
-
-  const syncAccent = () => {
-    const a = val('#c01f-accent').trim();
-    if (/^#[0-9a-fA-F]{6}$/.test(a)) $('#c01f-accent-color').value = a;
-  };
-  $('#c01f-accent').addEventListener('input', syncAccent);
-  $('#c01f-accent-color').addEventListener('input', e => { setVal('#c01f-accent', e.target.value.toUpperCase()); updatePreview(); });
-  const updatePreview = () => {
-    const accent = /^#[0-9a-fA-F]{6}$/.test(val('#c01f-accent').trim()) ? val('#c01f-accent').trim() : '#315FE9';
-    const card = $('#c01-preview');
-    card.style.setProperty('--c01-accent', accent);
-    const img = $('#c01p-image');
-    const imgUrl = val('#c01f-image').trim();
-    const layout = val('#c01f-layout');
-    if (imgUrl && layout !== 'text') {
-      img.onerror = () => { img.hidden = true; };
-      img.src = imgUrl;
-      img.hidden = false;
-      img.style.maxHeight = layout === 'compact' ? '72px' : (val('#c01f-ratio') === 'banner' ? '70px' : '150px');
-    } else {
-      img.hidden = true;
-      img.removeAttribute('src');
-    }
-    $('#c01p-badge').textContent = val('#c01f-badge').trim() || '推荐';
-    $('#c01p-title').textContent = val('#c01f-title').trim() || '广告标题';
-    $('#c01p-body').textContent = val('#c01f-body').trim() || '这里展示广告正文。';
-    $('#c01p-cta').textContent = val('#c01f-url').trim() ? (val('#c01f-cta').trim() || '了解详情') : '知道了';
-  };
-  wrap.querySelectorAll('input, textarea, select').forEach(n => n.addEventListener('input', updatePreview));
-  updatePreview();
-
-  $('#c01f-models-pick').onclick = () => openModelPicker('选择投放模型', CHAIN_CANDS, splitNames(val('#c01f-models')), names => {
-    setVal('#c01f-models', names.join(', '));
-    updatePreview();
-  });
-  $('#c01f-cancel').onclick = () => panel.close();
-  $('#c01f-save').onclick = guard(async () => {
-    const next = {
-      id: val('#c01f-id').trim(),
-      title: val('#c01f-title').trim(),
-      body: val('#c01f-body').trim(),
-      badge: val('#c01f-badge').trim() || '推荐',
-      cta: val('#c01f-cta').trim() || '了解详情',
-      url: val('#c01f-url').trim(),
-      image: val('#c01f-image').trim(),
-      layout: val('#c01f-layout'),
-      image_ratio: val('#c01f-ratio'),
-      accent: val('#c01f-accent').trim(),
-      weight: Number(val('#c01f-weight')) || 1,
-      max_displays: Number(val('#c01f-max')) || 1,
-      cooldown_secs: Number(val('#c01f-cooldown')) || 86400,
-      dismiss_secs: Number(val('#c01f-dismiss')) || 0,
-      starts_at: c01DateTs(val('#c01f-start')),
-      ends_at: c01DateTs(val('#c01f-end')),
-      min_version: val('#c01f-minver').trim(),
-      placement: val('#c01f-placement'),
-      free_only: $('#c01f-free').checked,
-      models: splitNames(val('#c01f-models')),
-      enabled: $('#c01f-enabled').checked,
-    };
-    if (!next.id || !next.title) throw new Error('广告 ID 和标题不能为空');
-    const ads = (C01.ads || []).slice();
-    if (editing) ads[index] = next;
-    else ads.push(next);
-    await c01SaveAds(ads);
-    panel.close();
-    toast(editing ? '广告已保存' : '广告已创建');
-  });
-}
-
-function c01OpenImport() {
-  const wrap = el('div');
-  wrap.innerHTML = '<div class="form-text mb-2">粘贴广告 JSON（数组或 <code>{"ads":[...]}</code>），导入后会整体替换现有广告。</div>' +
-    '<textarea class="form-control form-control-sm font-monospace" id="c01-import-text" rows="12" placeholder=\'{"ads":[{"id":"demo","title":"...","body":"..."}]}\'></textarea>' +
-    '<div class="d-flex justify-content-end gap-2 mt-3"><button class="btn btn-sm btn-outline-secondary" id="c01-import-cancel" type="button">取消</button><button class="btn btn-sm btn-primary" id="c01-import-ok" type="button">导入并保存</button></div>';
-  const panel = uiPanel('导入广告 JSON', wrap);
-  $('#c01-import-cancel').onclick = () => panel.close();
-  $('#c01-import-ok').onclick = guard(async () => {
-    let text = $('#c01-import-text').value.trim();
-    if (!text) throw new Error('请先粘贴 JSON');
-    text = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
-    let parsed;
-    try { parsed = JSON.parse(text); } catch (e) { throw new Error('JSON 解析失败：' + e.message); }
-    const ads = Array.isArray(parsed) ? parsed : parsed.ads;
-    if (!Array.isArray(ads)) throw new Error('JSON 必须是数组或包含 ads 数组');
-    await c01SaveAds(ads);
-    panel.close();
-    toast('已导入 ' + ads.length + ' 条广告');
-  });
-}
-
-const C01_PROMPT = `你是言灵中转的运营配置助手。请为 01Code 桌面客户端生成一条广告弹窗 JSON。
-必须严格遵守：
-1. 只输出 JSON 对象，不要 markdown、不要解释。
-2. 顶层结构为 {"ads": [ ... ]}，只生成 1 条广告。
-3. 字段：id, title, body, badge, cta, url, accent, weight, max_displays, cooldown_secs, starts_at, ends_at, min_version, placement, free_only, models, image, layout, image_ratio。
-4. title 不超过 28 个汉字；body 不超过 120 个汉字，纯文本，不用 HTML；badge 不超过 8 个汉字；cta 不超过 8 个汉字。
-5. url 必须是 https:// 开头的言灵中转站内地址；accent 必须是 6 位十六进制颜色。
-6. max_displays 默认 1，cooldown_secs 默认 86400；活动时间用 Unix 秒，0 表示不限。
-7. placement 可选 modal（居中弹窗）、corner（右下角）、inline（对话内）、tool（工具调用下）。
-8. image 可选，必须是 https 图片直链；layout 可选 card（图片在上）/ compact（小图）/ text（纯文本）；image_ratio 可选 wide / square / banner。
-9. 文案必须真实、克制，不能承诺未配置的折扣，不能使用“点击领取”“限时秒杀”等诱导性表述。
-活动信息：
-- 活动名称：01Code 官方客户端专属优惠
-- 优惠内容：使用 01Code 官方客户端调用模型，按网关实际配置享受折扣/减免
-- 活动地址：https://ai.gzmath.cn
-- 主色：#315FE9
-请生成 JSON。`;
-
-function bindClient01() {
-  const save = $('#c01-save');
-  if (!save) return;
-  $('#c01-ad-new').onclick = () => c01OpenAdEditor(null);
-  $('#c01-stat-refresh').onclick = loadClient01;
-  $('#c01-stat-reset').onclick = guard(async () => {
-    if (!await uiConfirm('清空所有广告曝光、点击与独立设备统计？广告配置不会受影响。', {danger: true, okText: '清空统计'})) return;
-    const d = await api('client01/stats/reset', {method: 'POST', json: {}});
-    C01 = {ads: d.ads || C01.ads, config: d.config || C01.config, stats: d.stats || {totals: {}, ads: []}};
-    renderC01Stats();
-    renderC01Analytics();
-    toast('广告统计已清空');
-  });
-  $('#c01-ad-import').onclick = c01OpenImport;
-  $('#c01-ad-prompt').onclick = guard(async () => { await copyText(C01_PROMPT); toast('生成提示词已复制'); });
-  $('#c01-free-pick').onclick = () => openModelPicker('选择 01Code 限免模型', CHAIN_CANDS, splitNames($('#c01-free-models').value), names => {
-    $('#c01-free-models').value = names.join(String.fromCharCode(10));
-    renderC01FreeChips();
-    updateC01BenefitPreview();
-  });
-  $('#c01-free-models').addEventListener('input', () => { renderC01FreeChips(); updateC01BenefitPreview(); });
-  $('#c01-discount').addEventListener('input', updateC01BenefitPreview);
-  $('#c01-attest-enabled').addEventListener('change', updateC01BenefitPreview);
-  $('#c01-goto-device').onclick = () => {
-    activate('settings');
-    setTimeout(() => { const n = document.getElementById('sec-device'); if (n) n.scrollIntoView({behavior: 'smooth', block: 'start'}); }, 120);
-  };
-  save.onclick = guard(async () => {
-    const percent = Number($('#c01-discount').value);
-    if (!Number.isFinite(percent) || percent < 10 || percent > 100) throw new Error('优惠比例必须在 10% 到 100% 之间');
-    const d = await api('client01/config', {method: 'POST', json: {
-      config: {
-        ads_enabled: $('#c01-ads-enabled').checked,
-        ads_free_only: $('#c01-free-only').checked,
-        attest_enabled: $('#c01-attest-enabled').checked,
-        discount_ratio: percent / 100,
-        discount_min_version: $('#c01-minver').value.trim(),
-        free_models: $('#c01-free-models').value,
-      },
-      secret: $('#c01-secret').value,
-      clear_secret: $('#c01-secret-clear').checked,
-    }});
-    C01 = {ads: d.ads || [], config: d.config || {}, stats: d.stats || C01.stats};
-    renderC01Stats();
-    renderC01Ads();
-    fillC01Config();
-    $('#c01-save-state').textContent = '已保存 ' + new Date().toLocaleTimeString('zh-CN', {hour: '2-digit', minute: '2-digit'});
-    toast('01Code 设置已保存');
-  });
-}
-
 document.addEventListener('DOMContentLoaded', () => {
   $$('.sidebar nav a').forEach(a => {
     if (!a.dataset.pane) return;   // 外链（WebClaw 测试台）交给浏览器原生跳转
     a.addEventListener('click', e => { e.preventDefault(); activate(a.dataset.pane); });
   });
   $('#btn-logout').onclick = guard(async () => { await api('logout', {method: 'POST'}); location.href = B + 'admin'; });
-  bindImport(); bindSettings(); bindUpstreams(); bindBatch(); bindCatalog(); bindRouting(); bindAnalytics(); bindClient01();
+  bindImport(); bindSettings(); bindUpstreams(); bindBatch(); bindCatalog(); bindRouting(); bindAnalytics();
   refreshBatchUps();
   fillModelSelects();
 
@@ -3466,6 +2978,7 @@ $('#usr-add').onclick = guard(async () => {
   const email = $('#usr-email').value.trim();
   const pw = $('#usr-pw').value;
   if (name.length < 6 || name.length > 16) { toast('用户名必须是 6 到 16 位', 'danger'); return; }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { toast('请填写正确的邮箱：邮箱用于登录和找回密码', 'danger'); return; }
   if (!pw || pw.length < 6) { toast('密码至少 6 位', 'danger'); return; }
   await api('users', {method: 'POST', json: {
     username: name, email, password: pw,

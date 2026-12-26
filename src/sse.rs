@@ -26,8 +26,8 @@ impl Decoder {
             }
             if self.buffer.ends_with(b"\n\n") {
                 let bytes = std::mem::take(&mut self.buffer);
-                let mut event = String::from_utf8(bytes)
-                    .map_err(|_| "上游 SSE 包含无效 UTF-8".to_string())?;
+                let mut event =
+                    String::from_utf8(bytes).map_err(|_| "上游 SSE 包含无效 UTF-8".to_string())?;
                 if !self.started {
                     event = event.trim_start_matches('\u{feff}').to_string();
                     self.started = true;
@@ -44,14 +44,22 @@ impl Decoder {
 }
 
 pub fn data(event: &str) -> Option<String> {
-    let lines: Vec<&str> = event.lines().filter_map(|line| {
-        if line == "data" {
-            Some("")
-        } else {
-            line.strip_prefix("data:").map(|v| v.strip_prefix(' ').unwrap_or(v))
-        }
-    }).collect();
-    if lines.is_empty() { None } else { Some(lines.join("\n")) }
+    let lines: Vec<&str> = event
+        .lines()
+        .filter_map(|line| {
+            if line == "data" {
+                Some("")
+            } else {
+                line.strip_prefix("data:")
+                    .map(|v| v.strip_prefix(' ').unwrap_or(v))
+            }
+        })
+        .collect();
+    if lines.is_empty() {
+        None
+    } else {
+        Some(lines.join("\n"))
+    }
 }
 
 /// Replace a parsed JSON payload while retaining SSE event/id/retry metadata.
@@ -84,7 +92,10 @@ mod tests {
             let mut decoder = Decoder::default();
             let mut events = decoder.feed(&input.as_bytes()[..split]).unwrap();
             events.extend(decoder.feed(&input.as_bytes()[split..]).unwrap());
-            assert_eq!(events, ["data: {\"text\":\"你好\"}\n\n", "data: [DONE]\n\n"]);
+            assert_eq!(
+                events,
+                ["data: {\"text\":\"你好\"}\n\n", "data: [DONE]\n\n"]
+            );
             assert!(!decoder.has_pending());
         }
     }
@@ -92,7 +103,9 @@ mod tests {
     #[test]
     fn multiline_data_and_comments() {
         let mut decoder = Decoder::default();
-        let events = decoder.feed(b": comment\r\rdata: first\rdata:  second\rdata\r\r").unwrap();
+        let events = decoder
+            .feed(b": comment\r\rdata: first\rdata:  second\rdata\r\r")
+            .unwrap();
         assert_eq!(data(&events[0]), None);
         assert_eq!(data(&events[1]).as_deref(), Some("first\n second\n"));
     }

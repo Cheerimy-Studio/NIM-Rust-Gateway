@@ -38,7 +38,7 @@ vm.runInContext(fs.readFileSync('web/webclaw-agent.js', 'utf8'), sandbox);
 const agent = sandbox.window.NGW_AGENT;
 
 const tool = (name, args) => ({ type: 'function', function: { name, arguments: JSON.stringify(args) } });
-const project = { id: 'gh', github: { repo: 'owner/repo', branch: 'main', token: 'secret-token', allowWrite: true } };
+const project = { id: 'gh', access_mode: 2, github: { repo: 'owner/repo', branch: 'main', token: 'secret-token', allowWrite: true } };
 
 (async () => {
   let n = 0;
@@ -64,9 +64,14 @@ const project = { id: 'gh', github: { repo: 'owner/repo', branch: 'main', token:
     assert.ok(!JSON.stringify(commit).includes('secret-token'));
   });
 
-  const readOnly = { id: 'ro', github: { repo: 'owner/repo', branch: 'main', token: 'secret-token', allowWrite: false } };
+  const readOnly = { id: 'ro', access_mode: 2, github: { repo: 'owner/repo', branch: 'main', token: 'secret-token', allowWrite: false } };
   await assert.rejects(() => agent.execute(readOnly, tool('github_write', { path: 'a.md', content: 'x', message: 'x' })), /允许 Agent/);
   ok('未开启允许提交时拒绝写仓库', () => {});
+
+  const guarded = { id: 'gd', access_mode: 0, github: { repo: 'owner/repo', branch: 'main', token: 'secret-token', allowWrite: true } };
+  await assert.rejects(() => agent.execute(guarded, tool('github_write', { path: 'a.md', content: 'x', message: 'x' })), /用户取消了操作/);
+  const approved = await agent.execute(guarded, tool('github_write', { path: 'a.md', content: 'x', message: 'x' }), { confirmGithub: async () => true });
+  ok('普通模式需逐次确认仓库写入，确认后执行', () => assert.equal(approved.commit, 'c2'));
 
   console.log(`\n${n} 项通过`);
 })().catch(e => { console.error(e); process.exit(1); });

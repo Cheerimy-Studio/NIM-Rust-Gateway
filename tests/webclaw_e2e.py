@@ -202,9 +202,9 @@ try:
 
     # 建一个普通用户并登录，验证同一个页面在用户身份下可用
     u = httpx.Client(base_url=base, timeout=30)
-    r = a.post("/api/users", json={"username": "wcuser", "password": "wc-user-pass", "balance": 10})
+    r = a.post("/api/users", json={"username": "wcuser", "email": "wcuser@example.test", "password": "wc-user-pass", "balance": 10})
     add("创建测试用户", r.status_code == 200, "st=%s" % r.status_code)
-    r = u.post("/api/user/login", json={"username": "wcuser", "password": "wc-user-pass"})
+    r = u.post("/api/user/login", json={"email": "wcuser@example.test", "password": "wc-user-pass"})
     add("普通用户登录", r.status_code == 200, "st=%s" % r.status_code)
     u.headers["X-CSRF"] = r.json().get("csrf", "")
     rw2 = u.get("/webclaw")

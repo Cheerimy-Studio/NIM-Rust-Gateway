@@ -15,7 +15,9 @@ pub fn all_upstreams() -> Vec<Value> {
 }
 
 pub fn get_upstream(uid: &str) -> Option<Value> {
-    all_upstreams().into_iter().find(|u| util::str_or(u.get("id"), "") == uid)
+    all_upstreams()
+        .into_iter()
+        .find(|u| util::str_or(u.get("id"), "") == uid)
 }
 
 pub fn ensure_default() {
@@ -26,11 +28,18 @@ pub fn ensure_default() {
         .map(|a| a.iter().map(|u| util::str_or(u.get("id"), "")).collect())
         .unwrap_or_default();
     let need = ids.is_empty()
-        || db.pointer("/config/endpoint_cache_v1").and_then(Value::as_bool) != Some(true)
-        || db.get("keys").and_then(|x| x.as_array()).map(|keys| {
-            keys.iter()
-                .any(|k| !ids.contains(&util::str_or(k.get("upstream_id"), "")))
-        }).unwrap_or(false);
+        || db
+            .pointer("/config/endpoint_cache_v1")
+            .and_then(Value::as_bool)
+            != Some(true)
+        || db
+            .get("keys")
+            .and_then(|x| x.as_array())
+            .map(|keys| {
+                keys.iter()
+                    .any(|k| !ids.contains(&util::str_or(k.get("upstream_id"), "")))
+            })
+            .unwrap_or(false);
     if need {
         store().update(|db| migrate(db));
     }
@@ -39,7 +48,11 @@ pub fn ensure_default() {
 pub fn migrate(db: &mut Value) {
     // Old unscoped entries may have been created by an incompatible endpoint.
     // Reset once on upgrade; never discard fresh, task-scoped state on later loads.
-    if db.pointer("/config/endpoint_cache_v1").and_then(Value::as_bool) != Some(true) {
+    if db
+        .pointer("/config/endpoint_cache_v1")
+        .and_then(Value::as_bool)
+        != Some(true)
+    {
         db["model_missing"] = serde_json::json!({});
         db["model_breaker"] = serde_json::json!({});
         if let Some(cfg) = db.get_mut("config").and_then(Value::as_object_mut) {
@@ -113,7 +126,9 @@ pub fn base_for(key: &Value) -> String {
     let uid = util::str_or(key.get("upstream_id"), "");
     let ups = all_upstreams();
     if let Some(u) = find_up(&ups, &uid) {
-        return util::str_or(u.get("base"), "").trim_end_matches('/').to_string();
+        return util::str_or(u.get("base"), "")
+            .trim_end_matches('/')
+            .to_string();
     }
     let db = store().load();
     util::str_or(db.pointer("/config/upstream_base"), "")
@@ -158,10 +173,7 @@ pub fn map_model_for(key: &Value, model: &str) -> String {
     let uid = util::str_or(key.get("upstream_id"), "");
     let ups = all_upstreams();
     if let Some(u) = find_up(&ups, &uid) {
-        return util::str_or(
-            u.get("model_map").and_then(|m| m.get(model)),
-            model,
-        );
+        return util::str_or(u.get("model_map").and_then(|m| m.get(model)), model);
     }
     model.to_string()
 }
@@ -171,8 +183,15 @@ fn join_lines(raw: &Value) -> String {
     for x in util::literal_items(raw) {
         let mut t = x.trim().to_string();
         let chars: Vec<char> = t.chars().collect();
-        if chars.len() >= 2 && chars[0] == chars[chars.len() - 1] && (chars[0] == '"' || chars[0] == '\'') {
-            t = chars[1..chars.len() - 1].iter().collect::<String>().trim().to_string();
+        if chars.len() >= 2
+            && chars[0] == chars[chars.len() - 1]
+            && (chars[0] == '"' || chars[0] == '\'')
+        {
+            t = chars[1..chars.len() - 1]
+                .iter()
+                .collect::<String>()
+                .trim()
+                .to_string();
         }
         if !t.is_empty() {
             parts.push(t);
@@ -185,7 +204,9 @@ fn join_lines(raw: &Value) -> String {
 /// 解析模型价格表：每行 model=价格（元/次），容忍逗号分隔与字面量对象。
 /// 价格 ≤0 或非法的行忽略（忽略即免费）。
 pub fn parse_price_map(raw: &Value) -> Obj {
-    if let Some(map) = raw.as_object() { return map.clone(); }
+    if let Some(map) = raw.as_object() {
+        return map.clone();
+    }
     let mut out = Obj::new();
     for line in util::literal_items(raw) {
         let line = line.trim();
@@ -197,7 +218,9 @@ pub fn parse_price_map(raw: &Value) -> Obj {
         if model.is_empty() || model.chars().count() > 160 {
             continue;
         }
-        let Ok(v) = price.parse::<f64>() else { continue };
+        let Ok(v) = price.parse::<f64>() else {
+            continue;
+        };
         if !(v.is_finite()) || v <= 0.0 {
             continue;
         }
@@ -339,10 +362,7 @@ fn parse_scoped_text(text: &str) -> Obj {
             if line.as_bytes().get(colon) == Some(&b':') {
                 let head = &line[..colon];
                 let rest = line[colon + 1..].trim();
-                if head.chars().count() <= 160
-                    && !head.contains(['=', ':'])
-                    && rest.contains('=')
-                {
+                if head.chars().count() <= 160 && !head.contains(['=', ':']) && rest.contains('=') {
                     scope = head.trim().to_string();
                     line = rest.to_string();
                 }
@@ -502,7 +522,14 @@ pub fn parse_model_limits(cfg: &Value) -> HashMap<String, ModelMeta> {
             }
         }
         if ctx > 0 || outn > 0 || tps > 0 {
-            out.insert(name, ModelMeta { ctx, out: outn, tps });
+            out.insert(
+                name,
+                ModelMeta {
+                    ctx,
+                    out: outn,
+                    tps,
+                },
+            );
         }
         if out.len() >= 500 {
             break;
@@ -513,15 +540,24 @@ pub fn parse_model_limits(cfg: &Value) -> HashMap<String, ModelMeta> {
 
 /// 发送前按上限钳制请求体：输出上限直接 min；上下文上限扣除本请求估算
 /// prompt 后作为 max_tokens 上限。只降不升，没配限的模型原样放行。
-pub fn apply_model_limits(body: &mut Value, model: &str, limits: &HashMap<String, ModelMeta>, est_prompt: i64) -> bool {
+pub fn apply_model_limits(
+    body: &mut Value,
+    model: &str,
+    limits: &HashMap<String, ModelMeta>,
+    est_prompt: i64,
+) -> bool {
     let Some(meta) = limits.get(&model.to_lowercase()).copied() else {
         return false;
     };
     let (ctx, out) = (meta.ctx, meta.out);
-    let Some(obj) = body.as_object_mut() else { return false };
+    let Some(obj) = body.as_object_mut() else {
+        return false;
+    };
     let mut changed = false;
     for key in ["max_tokens", "max_completion_tokens", "max_output_tokens"] {
-        let Some(v) = obj.get(key).and_then(|x| x.as_i64()) else { continue };
+        let Some(v) = obj.get(key).and_then(|x| x.as_i64()) else {
+            continue;
+        };
         if v <= 0 {
             continue;
         }
@@ -549,7 +585,11 @@ pub fn migrate_transparent_once() {
         // 键永远存在（load 时填默认），不能用「键是否存在」当判断
         let already = db
             .get("config")
-            .map(|c| c.get("transparent_migrated").map(util::truthy).unwrap_or(false))
+            .map(|c| {
+                c.get("transparent_migrated")
+                    .map(util::truthy)
+                    .unwrap_or(false)
+            })
             .unwrap_or(false);
         if already {
             return;
@@ -557,14 +597,13 @@ pub fn migrate_transparent_once() {
         db.get("upstreams")
             .and_then(|x| x.as_array())
             .map(|a| {
-                a.iter()
-                    .any(|u| {
-                        u.get("enabled").map(|x| util::truthy(x)).unwrap_or(false)
-                            && u.get("models")
-                                .and_then(|m| m.as_array())
-                                .map(|ms| ms.is_empty())
-                                .unwrap_or(true)
-                    })
+                a.iter().any(|u| {
+                    u.get("enabled").map(|x| util::truthy(x)).unwrap_or(false)
+                        && u.get("models")
+                            .and_then(|m| m.as_array())
+                            .map(|ms| ms.is_empty())
+                            .unwrap_or(true)
+                })
             })
             .unwrap_or(false)
     };
@@ -573,7 +612,11 @@ pub fn migrate_transparent_once() {
     }
     store().update(|db| {
         if let Some(cfg) = db.get_mut("config").and_then(|c| c.as_object_mut()) {
-            if cfg.get("transparent_migrated").map(util::truthy).unwrap_or(false) {
+            if cfg
+                .get("transparent_migrated")
+                .map(util::truthy)
+                .unwrap_or(false)
+            {
                 return;
             }
             // 存在未列模型的启用渠道 → 保持旧行为；否则维持默认（隐藏）
@@ -640,7 +683,12 @@ pub fn parse_model_chains(cfg: &Value) -> Vec<ModelChain> {
             members.push(m);
         }
         if members.len() >= 2 && out.iter().all(|c: &ModelChain| c.name != name) {
-            out.push(ModelChain { name, members, rr, sticky });
+            out.push(ModelChain {
+                name,
+                members,
+                rr,
+                sticky,
+            });
         }
         if out.len() >= 50 {
             break;
@@ -685,7 +733,9 @@ pub fn chain_start(chain: &ModelChain) -> usize {
 /// 渠道未列任何模型时是否放行任意模型名（旧行为=透传）。
 /// 新部署默认 false：上游模型默认全部隐藏，加了别名才对外。
 pub fn transparent_upstream(cfg: &Value) -> bool {
-    cfg.get("transparent_upstream").map(util::truthy).unwrap_or(false)
+    cfg.get("transparent_upstream")
+        .map(util::truthy)
+        .unwrap_or(false)
 }
 
 /// 渠道能否服务该模型（models 清单门 + 隐原名门）。调用方先确认渠道 enabled。
@@ -730,15 +780,29 @@ pub fn model_routable(model: &str, hide_mapped_global: bool) -> bool {
     let db = store().load();
     let cfg = db.get("config").unwrap_or(&Value::Null);
     let transparent = transparent_upstream(cfg);
-    let ups: Vec<&Value> = db.get("upstreams").and_then(Value::as_array)
-        .map(|a| a.iter().filter(|u| u.get("enabled").map(util::truthy).unwrap_or(false)).collect())
+    let ups: Vec<&Value> = db
+        .get("upstreams")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter(|u| u.get("enabled").map(util::truthy).unwrap_or(false))
+                .collect()
+        })
         .unwrap_or_default();
-    let plain = |name: &str| ups.is_empty() || ups.iter()
-        .any(|u| channel_serves_model(u, name, hide_mapped_global, transparent));
+    let plain = |name: &str| {
+        ups.is_empty()
+            || ups
+                .iter()
+                .any(|u| channel_serves_model(u, name, hide_mapped_global, transparent))
+    };
     // Nested chains are unsupported; imported legacy configuration must not recurse.
     let chains = parse_model_chains(cfg);
     if let Some(c) = chains.iter().find(|c| c.name == model) {
-        return c.members.iter().filter(|m| !chains.iter().any(|other| &other.name == *m)).any(|m| plain(m));
+        return c
+            .members
+            .iter()
+            .filter(|m| !chains.iter().any(|other| &other.name == *m))
+            .any(|m| plain(m));
     }
     plain(model)
 }
@@ -770,7 +834,10 @@ pub fn hidden_target(u: &Value, model: &str, global_hide: bool) -> bool {
 /// 网关对外可调用的模型清单（只由渠道配置决定，不访问上游）。
 pub fn curated_models() -> Vec<String> {
     let db = store().load();
-    let cfg = db.get("config").cloned().unwrap_or(Value::Object(Obj::new()));
+    let cfg = db
+        .get("config")
+        .cloned()
+        .unwrap_or(Value::Object(Obj::new()));
     let ups: Vec<Value> = db
         .get("upstreams")
         .and_then(|x| x.as_array())
@@ -788,7 +855,10 @@ pub fn curated_models() -> Vec<String> {
         }
     };
     let mut curated = false;
-    let global_hide = cfg.get("hide_mapped_names").map(util::truthy).unwrap_or(true);
+    let global_hide = cfg
+        .get("hide_mapped_names")
+        .map(util::truthy)
+        .unwrap_or(true);
     let transparent = transparent_upstream(&cfg);
     for u in &ups {
         // 隐藏集 = 被隐原名规则挡住的映射目标名；显式列进 models 的不算（见 hidden_target）
@@ -865,7 +935,10 @@ pub fn curated_models() -> Vec<String> {
 pub fn routing_candidates() -> Vec<Value> {
     let db = store().load();
     let cfg = db.get("config").cloned().unwrap_or(Value::Null);
-    let global_hide = cfg.get("hide_mapped_names").map(util::truthy).unwrap_or(true);
+    let global_hide = cfg
+        .get("hide_mapped_names")
+        .map(util::truthy)
+        .unwrap_or(true);
     let chains = parse_model_chains(&cfg);
     let ups: Vec<&Value> = db
         .get("upstreams")
@@ -966,34 +1039,52 @@ pub fn validate_save(data: &Value) -> (Option<Value>, String) {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
     {
-        return (None, "渠道 ID 只能含字母、数字、下划线、连字符，最长 48".into());
+        return (
+            None,
+            "渠道 ID 只能含字母、数字、下划线、连字符，最长 48".into(),
+        );
     }
     let raw_base = util::str_or(data.get("base"), "");
-    if raw_base.chars().any(char::is_control) { return (None, "Base URL 不能包含控制字符".into()); }
+    if raw_base.chars().any(char::is_control) {
+        return (None, "Base URL 不能包含控制字符".into());
+    }
     let mut base = raw_base.trim().to_string();
     base = base.trim_end_matches('/').to_string();
     if name.is_empty() {
         return (None, "名称不能为空".into());
     }
-    let Ok(url) = reqwest::Url::parse(&base) else { return (None, "Base URL 不是有效 URL".into()) };
+    let Ok(url) = reqwest::Url::parse(&base) else {
+        return (None, "Base URL 不是有效 URL".into());
+    };
     if !["http", "https"].contains(&url.scheme()) || url.host_str().is_none() {
         return (None, "Base URL 必须是有效的 http(s) URL".into());
     }
-    if !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some()
-        || base.chars().any(char::is_control) {
-        return (None, "Base URL 不能包含用户密码、查询参数、片段或控制字符；密钥请通过账号配置".into());
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || base.chars().any(char::is_control)
+    {
+        return (
+            None,
+            "Base URL 不能包含用户密码、查询参数、片段或控制字符；密钥请通过账号配置".into(),
+        );
     }
     let endpoint = match data.get("api_endpoint") {
         None => "auto",
         Some(Value::String(value)) => value.as_str(),
         _ => return (None, "api_endpoint 必须为字符串".into()),
     };
-    if endpoint != "auto" && !["chat/completions", "responses", "messages", "completions"].contains(&endpoint) {
+    if endpoint != "auto"
+        && !["chat/completions", "responses", "messages", "completions"].contains(&endpoint)
+    {
         return (None, "不支持的上游端点，请从协议列表选择".into());
     }
     let auth_mode = match data.get("auth_mode") {
         None => "auto",
-        Some(Value::String(mode)) if ["auto", "bearer", "x-api-key"].contains(&mode.as_str()) => mode.as_str(),
+        Some(Value::String(mode)) if ["auto", "bearer", "x-api-key"].contains(&mode.as_str()) => {
+            mode.as_str()
+        }
         _ => return (None, "auth_mode 必须为 auto、bearer 或 x-api-key".into()),
     };
     for suffix in [
@@ -1006,7 +1097,8 @@ pub fn validate_save(data: &Value) -> (Option<Value>, String) {
         if base.ends_with(suffix) {
             return (
                 None,
-                "Base URL 填接口前缀即可（如 /v1 或 /v1/happy），不要带 /chat/completions 这类端点".into(),
+                "Base URL 填接口前缀即可（如 /v1 或 /v1/happy），不要带 /chat/completions 这类端点"
+                    .into(),
             );
         }
     }
@@ -1075,15 +1167,26 @@ pub fn validate_save(data: &Value) -> (Option<Value>, String) {
 pub fn save(data: &Value) -> (Option<Value>, String) {
     if let Some(prices) = data.get("prices") {
         let map = parse_price_map(prices);
-        if map.len() > 500 { return (None, "最多配置 500 个模型价格".into()); }
+        if map.len() > 500 {
+            return (None, "最多配置 500 个模型价格".into());
+        }
         for (model, price) in &map {
-            if model.is_empty() || model.chars().count() > 160 || model.chars().any(char::is_control) { return (None, "模型名称无效".into()); }
-            if let Err(e) = crate::billing::validate(price) { return (None, format!("{model}: {e}")); }
+            if model.is_empty()
+                || model.chars().count() > 160
+                || model.chars().any(char::is_control)
+            {
+                return (None, "模型名称无效".into());
+            }
+            if let Err(e) = crate::billing::validate(price) {
+                return (None, format!("{model}: {e}"));
+            }
         }
     }
 
     let (row, err) = validate_save(data);
-    let Some(mut row) = row else { return (None, err) };
+    let Some(mut row) = row else {
+        return (None, err);
+    };
     let uid_in = util::str_or(data.get("id"), "");
     let prev_id = util::str_or(data.get("prev_id"), "");
     let mut final_id = String::new();
@@ -1119,7 +1222,8 @@ pub fn save(data: &Value) -> (Option<Value>, String) {
                         }
                     }
                     routing_changed = ["base", "api_endpoint", "auth_mode", "model_map", "models"]
-                        .iter().any(|field| u.get(*field) != row.get(*field));
+                        .iter()
+                        .any(|field| u.get(*field) != row.get(*field));
                     let enabled = row.get("enabled").map(util::as_bool2).unwrap_or(false);
                     if let Some(newo) = row.as_object_mut() {
                         newo.insert("id".into(), Value::from(uid_in.clone()));
@@ -1145,9 +1249,7 @@ pub fn save(data: &Value) -> (Option<Value>, String) {
                 save_err = Some(format!("要改名的渠道不存在（{}）", prev_id));
                 return;
             };
-            let dupe = arr
-                .iter()
-                .any(|u| util::str_or(u.get("id"), "") == uid_in);
+            let dupe = arr.iter().any(|u| util::str_or(u.get("id"), "") == uid_in);
             if dupe {
                 save_err = Some(format!("渠道 ID {} 已被占用", uid_in));
                 return;
@@ -1161,7 +1263,8 @@ pub fn save(data: &Value) -> (Option<Value>, String) {
                 }
             }
             routing_changed = ["base", "api_endpoint", "auth_mode", "model_map", "models"]
-                .iter().any(|field| arr[idx].get(*field) != row.get(*field));
+                .iter()
+                .any(|field| arr[idx].get(*field) != row.get(*field));
             let enabled = row.get("enabled").map(util::as_bool2).unwrap_or(false);
             if let Some(newo) = row.as_object_mut() {
                 newo.insert("id".into(), Value::from(uid_in.clone()));
@@ -1203,7 +1306,12 @@ pub fn save(data: &Value) -> (Option<Value>, String) {
             let listed: Vec<String> = u
                 .get("models")
                 .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
                 .unwrap_or_default();
             if let Some(p) = u.get_mut("prices").and_then(Value::as_object_mut) {
                 if !(transparent && listed.is_empty()) {
@@ -1227,7 +1335,12 @@ pub fn save(data: &Value) -> (Option<Value>, String) {
                     }
                 }
             }
-            for map_name in ["upstream_catalog", "pool_buckets", "pool_daily", "model_missing"] {
+            for map_name in [
+                "upstream_catalog",
+                "pool_buckets",
+                "pool_daily",
+                "model_missing",
+            ] {
                 if let Some(m) = db.get_mut(map_name).and_then(Value::as_object_mut) {
                     if let Some(v) = m.remove(prev_id.as_str()) {
                         m.insert(uid_in.clone(), v);
@@ -1256,9 +1369,13 @@ pub fn save(data: &Value) -> (Option<Value>, String) {
             }
         }
         if routing_changed {
-            if let Some(cache) = db.get_mut("model_missing").and_then(Value::as_object_mut) { cache.remove(&final_id); }
+            if let Some(cache) = db.get_mut("model_missing").and_then(Value::as_object_mut) {
+                cache.remove(&final_id);
+            }
             // Breakers are model-global in the existing store; clear them after changing routing.
-            if let Some(obj) = db.as_object_mut() { obj.insert("model_breaker".into(), serde_json::json!({})); }
+            if let Some(obj) = db.as_object_mut() {
+                obj.insert("model_breaker".into(), serde_json::json!({}));
+            }
         }
     });
     if let Some(e) = save_err {
@@ -1276,7 +1393,11 @@ pub fn delete(uid: &str) -> (bool, String) {
     }
     let mut state = State::default();
     store().update(|db| {
-        let ups = db.get("upstreams").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+        let ups = db
+            .get("upstreams")
+            .and_then(|x| x.as_array())
+            .cloned()
+            .unwrap_or_default();
         state.found = ups.iter().any(|u| util::str_or(u.get("id"), "") == uid);
         if !state.found {
             return;
@@ -1284,7 +1405,11 @@ pub fn delete(uid: &str) -> (bool, String) {
         state.used = db
             .get("keys")
             .and_then(|x| x.as_array())
-            .map(|a| a.iter().filter(|k| util::str_or(k.get("upstream_id"), "") == uid).count() as i64)
+            .map(|a| {
+                a.iter()
+                    .filter(|k| util::str_or(k.get("upstream_id"), "") == uid)
+                    .count() as i64
+            })
             .unwrap_or(0);
         if state.used > 0 {
             return;
@@ -1324,7 +1449,10 @@ pub fn delete(uid: &str) -> (bool, String) {
         return (false, "上游不存在".into());
     }
     if state.used > 0 {
-        return (false, format!("该上游仍有 {} 个账号，请先删除或转移", state.used));
+        return (
+            false,
+            format!("该上游仍有 {} 个账号，请先删除或转移", state.used),
+        );
     }
     if state.last {
         return (false, "至少保留一个上游".into());
@@ -1337,38 +1465,97 @@ mod endpoint_tests {
     use super::*;
     #[test]
     fn channel_unlimited_override_is_not_erased_by_validation() {
-        let mut request=serde_json::json!({"name":"test","base":"https://api.example.test/v1"});
-        for field in ["rpm","tpm","daily_request_cap","daily_token_limit","hourly_request_limit","hourly_request_cap","five_hour_request_cap","account_cooldown_ms","acct_concurrency","total_concurrency","rpm_cap","daily_cap"] {request[field]=serde_json::json!(-1);}
-        let row=validate_save(&request).0.unwrap();
-        for field in ["rpm","tpm","daily_request_cap","daily_token_limit","hourly_request_limit","hourly_request_cap","five_hour_request_cap","account_cooldown_ms","acct_concurrency","total_concurrency","rpm_cap","daily_cap"] {assert_eq!(row[field],-1);}
+        let mut request = serde_json::json!({"name":"test","base":"https://api.example.test/v1"});
+        for field in [
+            "rpm",
+            "tpm",
+            "daily_request_cap",
+            "daily_token_limit",
+            "hourly_request_limit",
+            "hourly_request_cap",
+            "five_hour_request_cap",
+            "account_cooldown_ms",
+            "acct_concurrency",
+            "total_concurrency",
+            "rpm_cap",
+            "daily_cap",
+        ] {
+            request[field] = serde_json::json!(-1);
+        }
+        let row = validate_save(&request).0.unwrap();
+        for field in [
+            "rpm",
+            "tpm",
+            "daily_request_cap",
+            "daily_token_limit",
+            "hourly_request_limit",
+            "hourly_request_cap",
+            "five_hour_request_cap",
+            "account_cooldown_ms",
+            "acct_concurrency",
+            "total_concurrency",
+            "rpm_cap",
+            "daily_cap",
+        ] {
+            assert_eq!(row[field], -1);
+        }
     }
 
     #[test]
     fn unscoped_cache_is_reset_once_during_upgrade() {
         let mut db = serde_json::json!({"config":{},"upstreams":[{"id":"test"}],"keys":[],"model_missing":{"test":{"model":999999999999.0}},"model_breaker":{"model":{"fails":3}}});
         migrate(&mut db);
-        assert_eq!(db["model_missing"],serde_json::json!({}));
-        assert_eq!(db["model_breaker"],serde_json::json!({}));
-        db["model_missing"]=serde_json::json!({"fresh":true});
+        assert_eq!(db["model_missing"], serde_json::json!({}));
+        assert_eq!(db["model_breaker"], serde_json::json!({}));
+        db["model_missing"] = serde_json::json!({"fresh":true});
         migrate(&mut db);
-        assert_eq!(db["model_missing"],serde_json::json!({"fresh":true}));
+        assert_eq!(db["model_missing"], serde_json::json!({"fresh":true}));
     }
 
     #[test]
     fn endpoint_and_base_url_are_validated_without_accepting_arbitrary_routes() {
-        for endpoint in ["auto","chat/completions","responses","messages","completions"] {
-            let (row,error)=validate_save(&serde_json::json!({"name":"test","base":"https://api.example.test/v1","api_endpoint":endpoint}));
-            assert!(error.is_empty(),"{error}");assert_eq!(row.unwrap()["api_endpoint"],endpoint);
+        for endpoint in [
+            "auto",
+            "chat/completions",
+            "responses",
+            "messages",
+            "completions",
+        ] {
+            let (row, error) = validate_save(
+                &serde_json::json!({"name":"test","base":"https://api.example.test/v1","api_endpoint":endpoint}),
+            );
+            assert!(error.is_empty(), "{error}");
+            assert_eq!(row.unwrap()["api_endpoint"], endpoint);
         }
-        for endpoint in ["../admin","responses?api_key=secret","https://evil.test","embeddings",""] {
+        for endpoint in [
+            "../admin",
+            "responses?api_key=secret",
+            "https://evil.test",
+            "embeddings",
+            "",
+        ] {
             assert!(validate_save(&serde_json::json!({"name":"test","base":"https://api.example.test/v1","api_endpoint":endpoint})).0.is_none());
         }
         assert!(validate_save(&serde_json::json!({"name":"test","base":"https://api.example.test/v1","api_endpoint":true})).0.is_none());
-        for base in ["https://user:secret@example.test/v1","https://example.test/v1?secret=x","https://example.test/v1#x","file:///tmp/test","http://","https://example.test/v1\n"] {
-            assert!(validate_save(&serde_json::json!({"name":"test","base":base})).0.is_none(),"{base}");
+        for base in [
+            "https://user:secret@example.test/v1",
+            "https://example.test/v1?secret=x",
+            "https://example.test/v1#x",
+            "file:///tmp/test",
+            "http://",
+            "https://example.test/v1\n",
+        ] {
+            assert!(
+                validate_save(&serde_json::json!({"name":"test","base":base}))
+                    .0
+                    .is_none(),
+                "{base}"
+            );
         }
         // 支持任意接口前缀（不限于 /v1），只要不以具体端点结尾
-        let (row, error) = validate_save(&serde_json::json!({"name":"test","base":"https://api.example.test/v1/happy/"}));
+        let (row, error) = validate_save(
+            &serde_json::json!({"name":"test","base":"https://api.example.test/v1/happy/"}),
+        );
         assert!(error.is_empty(), "{error}");
         assert_eq!(row.unwrap()["base"], "https://api.example.test/v1/happy");
     }
@@ -1386,14 +1573,26 @@ mod price_lifecycle_tests {
             "models":["a","b"],"prices":{"a":0.1,"b":0.2}}));
         assert!(row.is_some(), "{err}");
         // 渠道表单只提交 models（不带 prices）：b 移出接入清单 → 定价清理
-        let (row, err) = save(&serde_json::json!({"id":"price-life","name":"Life","base":"https://api.example.test/v1","models":["a"]}));
+        let (row, err) = save(
+            &serde_json::json!({"id":"price-life","name":"Life","base":"https://api.example.test/v1","models":["a"]}),
+        );
         assert!(row.is_some(), "{err}");
-        assert_eq!(get_upstream("price-life").unwrap()["prices"], serde_json::json!({"a":0.1}));
+        assert_eq!(
+            get_upstream("price-life").unwrap()["prices"],
+            serde_json::json!({"a":0.1})
+        );
         // 透传渠道（空清单）允许任意模型定价，不能误删
-        store().update(|db| { db["config"]["transparent_upstream"] = serde_json::json!(true); });
-        let (row, err) = save(&serde_json::json!({"id":"price-life","name":"Life","base":"https://api.example.test/v1","models":[]}));
+        store().update(|db| {
+            db["config"]["transparent_upstream"] = serde_json::json!(true);
+        });
+        let (row, err) = save(
+            &serde_json::json!({"id":"price-life","name":"Life","base":"https://api.example.test/v1","models":[]}),
+        );
         assert!(row.is_some(), "{err}");
-        assert_eq!(get_upstream("price-life").unwrap()["prices"], serde_json::json!({"a":0.1}));
+        assert_eq!(
+            get_upstream("price-life").unwrap()["prices"],
+            serde_json::json!({"a":0.1})
+        );
         store().update(|db| {
             db["config"]["transparent_upstream"] = serde_json::json!(false);
             db["upstreams"] = saved.unwrap_or(serde_json::json!([]));
@@ -1412,7 +1611,9 @@ mod chain_tests {
 
     #[test]
     fn parse_dedupes_members_and_keeps_first_chain_name() {
-        let chains = parse_model_chains(&cfg_of("c1 = a, a, b ,\nc1 = x, y\n# comment\n\nbad line\nc2 = only-one\n"));
+        let chains = parse_model_chains(&cfg_of(
+            "c1 = a, a, b ,\nc1 = x, y\n# comment\n\nbad line\nc2 = only-one\n",
+        ));
         assert_eq!(chains.len(), 1);
         assert_eq!(chains[0].name, "c1");
         assert_eq!(chains[0].members, vec!["a", "b"]);
@@ -1422,7 +1623,9 @@ mod chain_tests {
 
     #[test]
     fn parse_flags_fb_rr_rrn_with_clamp() {
-        let chains = parse_model_chains(&cfg_of("f = a, b | fb\nr = a, b | rr\nr5 = a, b | rr5\nr0 = a, b | rr0\nrx = a, b | rrx\n"));
+        let chains = parse_model_chains(&cfg_of(
+            "f = a, b | fb\nr = a, b | rr\nr5 = a, b | rr5\nr0 = a, b | rr0\nrx = a, b | rrx\n",
+        ));
         let get = |n: &str| chains.iter().find(|c| c.name == n).unwrap();
         assert!(!get("f").rr);
         assert!(get("r").rr && get("r").sticky == 3, "|rr 默认粘滞 3");
@@ -1433,7 +1636,12 @@ mod chain_tests {
 
     #[test]
     fn chain_start_round_robin_sticky_and_wrap() {
-        let chain = ModelChain { name: "rt".into(), members: vec!["a".into(), "b".into()], rr: true, sticky: 2 };
+        let chain = ModelChain {
+            name: "rt".into(),
+            members: vec!["a".into(), "b".into()],
+            rr: true,
+            sticky: 2,
+        };
         // 粘滞 2：两次同起点，再推进；对成员数取模
         let s1 = chain_start(&chain);
         let s2 = chain_start(&chain);
@@ -1441,7 +1649,12 @@ mod chain_tests {
         let s3 = chain_start(&chain);
         assert_eq!(s3, (s1 + 1) % 2, "粘滞结束后推进一格");
         // fallback 链恒 0，不写轮询状态
-        let fb = ModelChain { name: "fb".into(), members: vec!["a".into(), "b".into()], rr: false, sticky: 3 };
+        let fb = ModelChain {
+            name: "fb".into(),
+            members: vec!["a".into(), "b".into()],
+            rr: false,
+            sticky: 3,
+        };
         assert_eq!(chain_start(&fb), 0);
     }
 
@@ -1450,7 +1663,10 @@ mod chain_tests {
         let _g = crate::store::test_lock();
         let db = store().load();
         let saved_ups = db.get("upstreams").cloned();
-        let saved_cfg = db.get("config").and_then(|c| c.get("model_chains")).cloned();
+        let saved_cfg = db
+            .get("config")
+            .and_then(|c| c.get("model_chains"))
+            .cloned();
         store().update(|d| {
             d["upstreams"] = serde_json::json!([
                 {"id":"u1","name":"T","base":"https://x.test/v1","enabled":true,
@@ -1474,7 +1690,11 @@ mod chain_tests {
         // 还原
         store().update(|d| {
             d["upstreams"] = saved_ups.unwrap_or(serde_json::json!([]));
-            if let Some(v) = saved_cfg { d["config"]["model_chains"] = v; } else { d["config"].as_object_mut().unwrap().remove("model_chains"); }
+            if let Some(v) = saved_cfg {
+                d["config"]["model_chains"] = v;
+            } else {
+                d["config"].as_object_mut().unwrap().remove("model_chains");
+            }
             d["config"]["hide_mapped_names"] = serde_json::json!(true);
         });
     }
@@ -1489,10 +1709,22 @@ mod limits_tests {
         let cfg = serde_json::json!({"model_limits": "a=ctx:4096,out:1024\nb = 2048\nC=CTX:10\nbad line\nd=ctx:-5\ne=ctx:0,out:7\nf=tps:120\n# comment\n"});
         let m = parse_model_limits(&cfg);
         assert_eq!(m.get("a").map(|x| (x.ctx, x.out)), Some((4096, 1024)));
-        assert_eq!(m.get("b").map(|x| (x.ctx, x.out)), Some((2048, 0)), "裸数字=ctx");
-        assert_eq!(m.get("c").map(|x| (x.ctx, x.out)), Some((10, 0)), "键大小写不敏感");
+        assert_eq!(
+            m.get("b").map(|x| (x.ctx, x.out)),
+            Some((2048, 0)),
+            "裸数字=ctx"
+        );
+        assert_eq!(
+            m.get("c").map(|x| (x.ctx, x.out)),
+            Some((10, 0)),
+            "键大小写不敏感"
+        );
         assert!(!m.contains_key("d"));
-        assert_eq!(m.get("e").map(|x| (x.ctx, x.out)), Some((0, 7)), "ctx:0 忽略，out 保留");
+        assert_eq!(
+            m.get("e").map(|x| (x.ctx, x.out)),
+            Some((0, 7)),
+            "ctx:0 忽略，out 保留"
+        );
         assert_eq!(m.get("f").map(|x| x.tps), Some(120), "仅速度也成行");
     }
 
@@ -1519,7 +1751,12 @@ mod limits_tests {
         // 极小 ctx：至少给 1
         let cfg2 = serde_json::json!({"model_limits": "tiny=ctx:20\n"});
         let mut body = serde_json::json!({"max_tokens": 100});
-        assert!(apply_model_limits(&mut body, "tiny", &parse_model_limits(&cfg2), 10));
+        assert!(apply_model_limits(
+            &mut body,
+            "tiny",
+            &parse_model_limits(&cfg2),
+            10
+        ));
         assert_eq!(body["max_tokens"], 1);
     }
 
@@ -1534,7 +1771,12 @@ mod limits_tests {
         assert!(!channel_serves_model(&listed, "zz", true, true));
         // 没列名单：新语义默认隐藏
         assert!(!channel_serves_model(&empty, "anything", true, false));
-        assert!(!channel_serves_model(&nomodel_field, "anything", true, false));
+        assert!(!channel_serves_model(
+            &nomodel_field,
+            "anything",
+            true,
+            false
+        ));
         // 透传开关恢复旧行为
         assert!(channel_serves_model(&empty, "anything", true, true));
         assert!(channel_serves_model(&nomodel_field, "anything", true, true));
@@ -1563,10 +1805,16 @@ mod curated_tests {
         });
         let out = curated_models();
         assert!(out.contains(&"lim2".to_string()), "lim2 in {:?}", out);
-        assert!(out.contains(&"plazachain".to_string()), "chain in {:?}", out);
+        assert!(
+            out.contains(&"plazachain".to_string()),
+            "chain in {:?}",
+            out
+        );
         store().update(|d| {
             d["upstreams"] = saved_ups.unwrap_or(serde_json::json!([]));
-            if let Some(v) = saved { d["config"] = v; }
+            if let Some(v) = saved {
+                d["config"] = v;
+            }
         });
     }
 }

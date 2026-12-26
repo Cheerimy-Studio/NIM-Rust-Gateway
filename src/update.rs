@@ -24,7 +24,8 @@ const DEFAULT_REPO: &str = "Cheerimy-Studio/NIM-Rust-Gateway";
 
 // 更新/回滚互斥：两个安装流程并发共用 _update_tmp 会互相拆台（解包报路径不存在）。
 // 触发源有手动端点与定时自动检查两条，必须串行。
-static UPDATE_IN_PROGRESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static UPDATE_IN_PROGRESS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// 进程启动时捕获的可执行文件路径。
 ///
@@ -68,15 +69,23 @@ async fn http_get_bytes(url: &str) -> Result<Vec<u8>, String> {
         let client = http_client();
         match client.get(url).send().await {
             Ok(mut r) if r.status().is_success() => {
-                if r.content_length().is_some_and(|n| n as usize > MAX_UPDATE_BYTES) {
-                    return Err(format!("更新包超过 {}MB 上限", MAX_UPDATE_BYTES / 1024 / 1024));
+                if r.content_length()
+                    .is_some_and(|n| n as usize > MAX_UPDATE_BYTES)
+                {
+                    return Err(format!(
+                        "更新包超过 {}MB 上限",
+                        MAX_UPDATE_BYTES / 1024 / 1024
+                    ));
                 }
                 let mut out = Vec::new();
                 loop {
                     match r.chunk().await {
                         Ok(Some(chunk)) => {
                             if out.len() + chunk.len() > MAX_UPDATE_BYTES {
-                                return Err(format!("更新包超过 {}MB 上限", MAX_UPDATE_BYTES / 1024 / 1024));
+                                return Err(format!(
+                                    "更新包超过 {}MB 上限",
+                                    MAX_UPDATE_BYTES / 1024 / 1024
+                                ));
                             }
                             out.extend_from_slice(&chunk);
                         }
@@ -88,7 +97,10 @@ async fn http_get_bytes(url: &str) -> Result<Vec<u8>, String> {
                     }
                 }
             }
-            Ok(r) if r.status() == reqwest::StatusCode::FORBIDDEN || r.status() == reqwest::StatusCode::TOO_MANY_REQUESTS => {
+            Ok(r)
+                if r.status() == reqwest::StatusCode::FORBIDDEN
+                    || r.status() == reqwest::StatusCode::TOO_MANY_REQUESTS =>
+            {
                 return Err("更新源限流（HTTP 403/429），请稍后重试或改用自建更新源".into());
             }
             Ok(r) => return Err(format!("更新源返回 HTTP {}", r.status())),
@@ -121,7 +133,9 @@ fn verify_update_sha256(data: &[u8]) -> Result<(), String> {
 
 /// 更新地址只允许 https；本机回环保留 http（测试/内网自建源）。
 fn update_url_ok(raw: &str) -> bool {
-    let Ok(u) = reqwest::Url::parse(raw) else { return false };
+    let Ok(u) = reqwest::Url::parse(raw) else {
+        return false;
+    };
     if u.scheme() == "https" {
         return true;
     }
@@ -145,7 +159,11 @@ fn parse_version(s: &str) -> Option<Vec<u64>> {
         .filter(|p| !p.is_empty())
         .map(|p| p.parse::<u64>().ok())
         .collect::<Option<Vec<_>>>()?;
-    if parts.is_empty() { None } else { Some(parts) }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts)
+    }
 }
 
 /// a >= b（按段比较，缺段补 0）。
@@ -181,11 +199,19 @@ pub async fn check_newer_tag() -> Result<Option<String>, String> {
         .json()
         .await
         .map_err(|e| format!("解析 Release 失败: {}", e))?;
-    let tag = rel.get("tag_name").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+    let tag = rel
+        .get("tag_name")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
     if tag.is_empty() {
         return Ok(None);
     }
-    if let (Some(cur), Some(new)) = (parse_version(env!("CARGO_PKG_VERSION")), parse_version(&tag)) {
+    if let (Some(cur), Some(new)) = (
+        parse_version(env!("CARGO_PKG_VERSION")),
+        parse_version(&tag),
+    ) {
         if version_ge(&cur, &new) {
             return Ok(None);
         }
@@ -233,12 +259,20 @@ async fn fetch_payload() -> Result<Option<(Vec<u8>, String, String)>, String> {
         .await
         .map_err(|e| format!("解析 Release 失败: {}", e))?;
 
-    let tag = rel.get("tag_name").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+    let tag = rel
+        .get("tag_name")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
     if tag.is_empty() {
         return Err("更新源没有可用的正式 Release".into());
     }
     // 版本比较：Release 不比当前版本新就不动（避免重复下载/重启）
-    if let (Some(cur), Some(new)) = (parse_version(env!("CARGO_PKG_VERSION")), parse_version(&tag)) {
+    if let (Some(cur), Some(new)) = (
+        parse_version(env!("CARGO_PKG_VERSION")),
+        parse_version(&tag),
+    ) {
         if version_ge(&cur, &new) {
             return Ok(None);
         }
@@ -251,8 +285,15 @@ async fn fetch_payload() -> Result<Option<(Vec<u8>, String, String)>, String> {
         .and_then(|arr| {
             arr.iter().find_map(|a| {
                 let name = a.get("name").and_then(|x| x.as_str()).unwrap_or("");
-                let url = a.get("browser_download_url").and_then(|x| x.as_str()).unwrap_or("");
-                if !name.is_empty() && name.contains(&want) && name.ends_with(".tar.gz") && !url.is_empty() {
+                let url = a
+                    .get("browser_download_url")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("");
+                if !name.is_empty()
+                    && name.contains(&want)
+                    && name.ends_with(".tar.gz")
+                    && !url.is_empty()
+                {
                     Some(url.to_string())
                 } else {
                     None
@@ -278,10 +319,15 @@ fn find_platform_binary(src: &Path) -> Option<PathBuf> {
         if depth > 4 {
             return;
         }
-        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
         for e in rd.flatten() {
             let p = e.path();
-            let name = p.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+            let name = p
+                .file_name()
+                .map(|x| x.to_string_lossy().to_string())
+                .unwrap_or_default();
             if p.is_dir() {
                 if skip.contains(&name.as_str()) {
                     continue;
@@ -308,7 +354,9 @@ fn find_platform_binary(src: &Path) -> Option<PathBuf> {
 fn is_exec_image(p: &Path) -> bool {
     use std::io::Read;
     let mut buf = [0u8; 4];
-    let Ok(mut f) = std::fs::File::open(p) else { return false };
+    let Ok(mut f) = std::fs::File::open(p) else {
+        return false;
+    };
     if f.read_exact(&mut buf).is_err() {
         return false;
     }
@@ -328,12 +376,20 @@ fn backup_current() -> Result<(), String> {
     let backup = base.join("backup");
     std::fs::create_dir_all(&backup).map_err(|e| format!("创建备份目录失败: {}", e))?;
     if let Some(exe) = exe_path() {
-        let dst = backup.join(if cfg!(windows) { "nim-gateway.exe.bak" } else { "nim-gateway.bak" });
+        let dst = backup.join(if cfg!(windows) {
+            "nim-gateway.exe.bak"
+        } else {
+            "nim-gateway.bak"
+        });
         match std::fs::copy(&exe, &dst) {
             Ok(_) => {}
             // 启动后文件被替换/删除（面板重新部署过）时源文件可能已不存在：
             // 不能因此把整个更新卡死——数据备份照做，只是本次没有二进制可回滚
-            Err(e) => eprintln!("[update] 备份二进制失败({}: {})，本次无二进制回滚", exe.display(), e),
+            Err(e) => eprintln!(
+                "[update] 备份二进制失败({}: {})，本次无二进制回滚",
+                exe.display(),
+                e
+            ),
         }
     }
     // 数据备份：分表目录整目录拷贝（保留旧版单文件兼容）
@@ -346,7 +402,8 @@ fn backup_current() -> Result<(), String> {
     if legacy.exists() {
         let data_dir = backup.join("data");
         std::fs::create_dir_all(&data_dir).ok();
-        std::fs::copy(&legacy, data_dir.join("db.json")).map_err(|e| format!("备份数据失败: {}", e))?;
+        std::fs::copy(&legacy, data_dir.join("db.json"))
+            .map_err(|e| format!("备份数据失败: {}", e))?;
     }
     Ok(())
 }
@@ -383,7 +440,11 @@ fn mark_applied(tag: &str) {
         let _ = std::fs::create_dir_all(parent);
     }
     if let Err(e) = std::fs::write(&p, tag) {
-        eprintln!("[update] 写入更新标记失败({}: {})，下轮可能重复检查同一版本", p.display(), e);
+        eprintln!(
+            "[update] 写入更新标记失败({}: {})，下轮可能重复检查同一版本",
+            p.display(),
+            e
+        );
     }
 }
 
@@ -410,7 +471,11 @@ async fn remote_update_inner() -> (bool, String) {
     let new_bin;
     let tmp = base_dir().join("_update_tmp");
     if direct_binary {
-        let stage = tmp.join(if cfg!(windows) { "nim-gateway-update.exe" } else { "nim-gateway-update" });
+        let stage = tmp.join(if cfg!(windows) {
+            "nim-gateway-update.exe"
+        } else {
+            "nim-gateway-update"
+        });
         let _ = std::fs::remove_dir_all(&tmp);
         if std::fs::create_dir_all(&tmp).is_err() {
             return (false, "创建临时目录失败".into());
@@ -439,7 +504,10 @@ async fn remote_update_inner() -> (bool, String) {
             Some(b) => new_bin = b,
             None => {
                 let _ = std::fs::remove_dir_all(&tmp);
-                return (false, "更新包缺少当前平台的二进制，更新源需提供 Rust 版二进制".into());
+                return (
+                    false,
+                    "更新包缺少当前平台的二进制，更新源需提供 Rust 版二进制".into(),
+                );
             }
         }
     }
@@ -499,7 +567,11 @@ pub async fn remote_rollback() -> (bool, String) {
 
 async fn remote_rollback_inner() -> (bool, String) {
     let backup = base_dir().join("backup");
-    let bak_exe = backup.join(if cfg!(windows) { "nim-gateway.exe.bak" } else { "nim-gateway.bak" });
+    let bak_exe = backup.join(if cfg!(windows) {
+        "nim-gateway.exe.bak"
+    } else {
+        "nim-gateway.bak"
+    });
     if !bak_exe.exists() {
         return (false, "没有可用备份".into());
     }
@@ -620,12 +692,15 @@ fn copy_dir(src: &std::path::Path, dst: &std::path::Path) -> Result<(), String> 
         if label.ends_with(".tmp") || label.contains(".corrupt-") || label.contains(".rollback") {
             continue;
         }
-        let kind = e.file_type().map_err(|err| format!("读取文件类型失败: {}", err))?;
+        let kind = e
+            .file_type()
+            .map_err(|err| format!("读取文件类型失败: {}", err))?;
         // Do not follow symlinks outside the data directory.
         if kind.is_dir() {
             copy_dir(&p, &dst.join(&name))?;
         } else if kind.is_file() {
-            std::fs::copy(&p, dst.join(&name)).map_err(|err| format!("拷贝 {} 失败: {}", label, err))?;
+            std::fs::copy(&p, dst.join(&name))
+                .map_err(|err| format!("拷贝 {} 失败: {}", label, err))?;
         }
     }
     Ok(())
@@ -646,7 +721,10 @@ mod tests {
         std::fs::write(src.join("partial.tmp"), b"partial").unwrap();
         copy_dir(&src, &dst).unwrap();
         assert_eq!(std::fs::read(dst.join("users.json")).unwrap(), b"users");
-        assert_eq!(std::fs::read(dst.join("signs/sign_2026-10-11.json")).unwrap(), b"signs");
+        assert_eq!(
+            std::fs::read(dst.join("signs/sign_2026-10-11.json")).unwrap(),
+            b"signs"
+        );
         assert!(!dst.join("partial.tmp").exists());
         std::fs::remove_dir_all(root).unwrap();
     }

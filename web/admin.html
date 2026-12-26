@@ -4,383 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>言灵中转 · 管理后台</title>
+<link rel="icon" type="image/svg+xml" href="/assets/lingyan.svg">
 <link href="/assets/vendor/bootstrap.min.css" rel="stylesheet">
 <link href="/assets/vendor/bootstrap-icons.min.css" rel="stylesheet">
 <script defer src="/assets/vendor/marked.min.js"></script>
 <script defer src="/assets/vendor/purify.min.js"></script>
-<style>
-:root{--acc:#2f6fed;--bg:#f3f5f9;--line:#e7ecf3;--txt:#1c2536;--mut:#68758a;
-  --r-xs:6px;--r-sm:8px;--r-md:10px;--r:12px;--r-lg:14px;--r-pill:999px;--ring:0 0 0 3px rgba(47,111,237,.12)}
-*{scrollbar-width:thin}
-body{background:var(--bg);color:var(--txt);font-size:14px;-webkit-font-smoothing:antialiased;
-  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif}
-a{text-decoration:none}
-.layout{display:flex;min-height:100vh}
-.sidebar{width:202px;background:linear-gradient(180deg,#0e1729 0%,#0b1120 100%);color:#8d9bb2;flex-shrink:0;
-  display:flex;flex-direction:column;position:sticky;top:0;height:100vh;border-right:1px solid rgba(255,255,255,.045)}
-.brand{display:flex;align-items:center;gap:11px;padding:15px 15px;border-bottom:1px solid rgba(255,255,255,.06)}
-.brand .mark{width:31px;height:31px;border-radius:var(--r-md);flex-shrink:0;display:flex;align-items:center;justify-content:center;
-  background:linear-gradient(135deg,#3b82f6,#1d4ed8);color:#fff;font-weight:800;font-size:15px;
-  box-shadow:0 3px 10px rgba(37,99,235,.4),inset 0 1px 0 rgba(255,255,255,.25)}
-.brand .bt{color:#fff;font-weight:700;font-size:14px;letter-spacing:.2px;line-height:1.2}
-.brand .bt small{display:block;font-weight:500;font-size:10px;color:#5d6b83;letter-spacing:1.2px;text-transform:uppercase;margin-top:2px}
-.sidebar nav{flex:1;overflow-y:auto;padding:10px}
-.sidebar nav a{display:flex;align-items:center;gap:10px;padding:9px 12px;color:#8d9bb2;font-size:13.5px;
-  border-radius:var(--r-sm);margin-bottom:2px;position:relative;transition:background .14s ease,color .14s ease}
-.sidebar nav a i{font-size:15px;width:18px;text-align:center}
-.sidebar nav a:hover{color:#e3eaf5;background:rgba(255,255,255,.05)}
-.sidebar nav a.active{color:#fff;background:linear-gradient(90deg,rgba(47,111,237,.3),rgba(47,111,237,.05))}
-.sidebar nav a.active::before{content:"";position:absolute;left:-10px;top:8px;bottom:8px;width:3px;border-radius:3px;background:var(--acc)}
-.sidebar .nav-label{font-size:10px;font-weight:600;letter-spacing:1.4px;text-transform:uppercase;
-  color:#57657d;padding:13px 12px 5px}
-.sidebar nav .nav-label:first-child{padding-top:6px}
-.sidebar .foot{padding:8px 10px;border-top:1px solid rgba(255,255,255,.06)}
-.sidebar .foot a{color:#8d9bb2;font-size:13px;border-radius:var(--r-sm);padding:7px 11px;display:inline-flex;align-items:center;gap:6px;transition:all .13s ease}
-.sidebar .foot a:hover{color:#f87171;background:rgba(248,113,113,.09)}
-.content{flex:1;padding:22px 26px;min-width:0}
-.pane{display:none}
-.pane.active{display:block;animation:fadein .18s ease}
-@keyframes fadein{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
-.pane-title{font-size:17px;font-weight:700;margin:0 0 15px;letter-spacing:.2px;display:flex;align-items:center;gap:8px}
-.pane-title::before{content:"";width:3px;height:15px;border-radius:2px;background:linear-gradient(180deg,#4d86f2,#2a5ce0);flex-shrink:0}
-.dash-sec{display:flex;align-items:center;gap:8px;margin:20px 0 10px;font-size:13px;font-weight:600;
-  color:#334155;letter-spacing:.3px;user-select:none}
-.dash-sec:first-of-type{margin-top:0}
-.dash-sec .bi{color:var(--acc);font-size:14px}
-.dash-sec::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,#dbe3ee,transparent);border-radius:1px}
-.upgrp summary{display:flex;align-items:center;gap:8px;list-style:none}
-.upgrp summary::-webkit-details-marker{display:none}
-.upgrp summary .bi{color:#98a3b8;font-size:13px}
-.up-actions{border-top:1px solid var(--line);padding:14px 0 2px}
-.auto-map{display:flex;align-items:flex-start;gap:14px;overflow-x:auto;padding:6px 2px 10px}
-.auto-root{flex-shrink:0;padding:10px 16px;border-radius:12px;background:linear-gradient(135deg,#2f6fed,#1d4ed8);
-  color:#fff;font-weight:700;font-size:13px;box-shadow:0 6px 16px rgba(47,111,237,.25);margin-top:14px}
-.auto-branches{display:flex;flex-direction:column;gap:7px;position:relative;padding-left:18px}
-.auto-branches::before{content:"";position:absolute;left:4px;top:14px;bottom:14px;width:2px;background:#dbe5f5;border-radius:2px}
-.auto-branch{position:relative;display:flex;align-items:center;gap:8px;padding:7px 10px;border:1px solid #e4eaf3;
-  border-radius:10px;background:#fff;font-size:11.5px;white-space:nowrap;cursor:pointer;transition:border-color .12s ease,box-shadow .12s ease}
-.auto-branch:hover{border-color:#b9cdf3;box-shadow:0 2px 8px rgba(16,24,40,.05)}
-.auto-branch::before{content:"";position:absolute;left:-15px;top:50%;width:14px;height:2px;background:#dbe5f5}
-.auto-cond{color:#5b6b84;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
-.auto-arrow{color:#98a3b8}
-.auto-target{padding:2px 8px;border-radius:6px;background:#eef4ff;color:#2f5bc7;font-weight:600}
-.auto-empty{font-size:11.5px;color:#98a3b8;padding:8px 0}
-.route-stats{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:14px}
-.route-stat{display:flex;align-items:center;gap:8px;padding:8px 12px;border:1px solid #e4eaf3;border-radius:10px;background:#fff;font-size:12px;color:#5b6b84}
-.route-stat b{font-size:15px;color:#1c2536;font-variant-numeric:tabular-nums}
-.chain-map{display:grid;gap:8px;margin-bottom:12px}
-.chain-card{border:1px solid #e4eaf3;border-radius:10px;background:#fbfcfe;padding:8px 10px}
-.chain-card-head{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:600;color:#2c3a52;margin-bottom:6px}
-.chain-flow{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
-.chain-node{padding:4px 9px;border-radius:7px;background:#eef4ff;color:#2f5bc7;font-size:11.5px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;border:1px solid #dbe6fb}
-.chain-arrow{color:#98a3b8;font-size:11px}
-.chain-mode{margin-left:auto;font-size:10.5px;padding:2px 7px;border-radius:999px;background:#f1f5f9;color:#64748b}
-.auto-route-list{display:grid;gap:14px}
-.auto-route-card{border:1px solid #e1e8f2;border-radius:12px;background:#fff;overflow:hidden}
-.auto-route-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:9px 12px;background:linear-gradient(180deg,#fbfdff,#f7faff);border-bottom:1px solid #e8eef7}
-.auto-route-name{width:180px;font-weight:600}
-.auto-route-head .form-check{margin:0}
-.auto-route-price{margin-left:auto;display:flex;align-items:center;gap:8px}
-.auto-route-body{padding:12px}
-.auto-route-body .auto-map{padding-top:0}
-.auto-route-body .auto-root{margin-top:0}
-.auto-route-card .rule-test{border-top:1px dashed #e2e8f0;padding-top:10px}
-.auto-route-card .table-responsive{border:1px solid #edf1f7;border-radius:9px}
-.mp-dialog{width:620px;max-width:94vw}
-.mp-body{padding:2px 2px 0}
-.mp-list{max-height:52vh;overflow:auto;display:grid;gap:5px;margin-top:10px}
-.mp-row{display:flex;align-items:center;gap:9px;padding:8px 10px;border:1px solid #e7ecf3;border-radius:9px;background:#fff;text-align:left;cursor:pointer;transition:all .12s ease}
-.mp-row:hover{border-color:#c7d7f2;background:#fafcff}
-.mp-row.on{border-color:#b9cdf3;background:#eef4ff}
-.mp-check{width:20px;height:20px;border-radius:6px;background:#f1f5f9;color:#64748b;display:grid;place-items:center;font-size:10.5px;font-weight:700;flex-shrink:0}
-.mp-row.on .mp-check{background:#2f6fed;color:#fff}
-.mp-name{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.mp-badges{display:flex;gap:4px;flex-shrink:0}
-.mp-badge{font-size:10px;padding:1px 6px;border-radius:999px;background:#f1f5f9;color:#64748b}
-.mp-badge.chain{background:#eef4ff;color:#2f5bc7}
-.mp-badge.warn{background:#fff7ed;color:#b45309}
-.mp-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:12px}
-.mp-count{font-size:11.5px;color:#98a3b8}
-.c01-ad-table td{vertical-align:middle}
-.c01-ad-table td:last-child{white-space:nowrap}
-.c01-ad-table td:last-child .btn{padding:0 7px}
-.c01-ad-title{font-weight:600;font-size:12.5px;color:#1c2536;line-height:1.35}
-.c01-ad-sub{font-size:10.5px;color:#98a3b8;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;margin-top:1px}
-.c01-pill{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;padding:2px 7px;border-radius:999px;background:#f1f5f9;color:#64748b;white-space:nowrap}
-.c01-pill.on{background:#ecfdf5;color:#047857}
-.c01-pill.off{background:#f1f5f9;color:#94a3b8}
-.c01-pill.warn{background:#fff7ed;color:#b45309}
-.c01-pill.info{background:#eef4ff;color:#2f5bc7}
-.c01-empty{text-align:center;padding:34px 12px;color:#98a3b8}
-.c01-empty i{font-size:28px;display:block;margin-bottom:8px;opacity:.55}
-.c01-empty .t{font-size:13px;font-weight:600;color:#64748b}
-.c01-empty .s{font-size:11.5px;margin-top:3px}
-.c01-device-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px dashed #edf1f7;font-size:12px;color:#64748b}
-.c01-device-row:last-of-type{border-bottom:0}
-.c01-device-row code{font-size:11px;color:#334155;background:#f8fafc;border:1px solid #edf1f7;border-radius:6px;padding:1px 6px;max-width:62%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.c01-device-row b{font-size:11.5px;color:#1c2536}
-.c01-form-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px 12px}
-.c01-form-grid .full{grid-column:1/-1}
-.c01-form-grid label{font-size:11.5px;font-weight:600;color:#475569;margin-bottom:3px;display:block}
-.c01-preview-wrap{margin-top:14px;padding:12px;border:1px dashed #dbe3ee;border-radius:12px;background:#fafcff}
-.c01-preview-lbl{font-size:10.5px;color:#98a3b8;margin-bottom:7px}
-.c01-preview{position:relative;background:#fff;border:1px solid #e7ecf3;border-radius:13px;box-shadow:0 10px 28px rgba(21,32,59,.10);overflow:hidden;max-width:420px}
-.c01-preview .bar{height:4px;background:linear-gradient(90deg,var(--c01-accent,#315FE9),#7aa2ff)}
-.c01-preview .in{padding:13px 15px 14px}
-.c01-preview-img{display:block;width:100%;object-fit:cover;border-radius:9px;margin-bottom:8px;background:#f1f5f9}
-.c01-preview .badge{display:inline-block;font-size:10px;font-weight:700;color:var(--c01-accent,#315FE9);background:color-mix(in srgb,var(--c01-accent,#315FE9) 10%,#fff);border-radius:999px;padding:2px 8px}
-.c01-preview .ttl{font-size:15px;font-weight:700;color:#0f172a;margin-top:7px;line-height:1.35}
-.c01-preview .bd{font-size:11.5px;color:#64748b;line-height:1.55;margin-top:4px;white-space:pre-wrap}
-.c01-preview .foot{display:flex;align-items:center;gap:8px;margin-top:11px}
-.c01-preview .cta{font-size:11px;color:#fff;background:var(--c01-accent,#315FE9);border-radius:8px;padding:6px 12px;font-weight:600}
-.c01-preview .from{font-size:9.5px;color:#a8b3c4;margin-left:auto}
-.c01-target-hint{font-size:10.5px;color:#98a3b8;margin-top:2px}
-.c01-form-sec{grid-column:1/-1;font-size:10.5px;font-weight:700;color:#64748b;letter-spacing:.8px;border-top:1px dashed #e2e8f0;padding-top:7px;margin-top:2px}
-.c01-form-actions{position:sticky;bottom:0;display:flex;justify-content:flex-end;gap:8px;margin-top:14px;padding:10px 0 2px;background:#fff;border-top:1px solid #eef2f7;z-index:2}
-.c01-free-models{min-height:58px;resize:vertical}
-.c01-benefit-preview{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:5px 0 2px}
-.c01-pill.gold{background:#fff7e0;color:#9a6a00;border:1px solid #f3d38a}
-.c01-pill.green{background:#ecfdf5;color:#047857;border:1px solid #a7f3d0}
-.c01-free-chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
-.c01-model-chip{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;color:#9a6a00;background:#fff7e0;border:1px solid #f3d38a;border-radius:999px;padding:1px 4px 1px 8px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
-.c01-model-chip button{border:0;background:transparent;color:#b58a2a;font-size:12px;line-height:1;padding:0 2px;cursor:pointer}
-.c01-model-chip button:hover{color:#9a6a00}
-.model-test-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
-.model-test-cell{border:1px solid #e7ecf3;border-radius:9px;padding:8px 10px;background:#fbfcfe}
-.model-test-cell .k{font-size:10.5px;color:#98a3b8;display:block}
-.model-test-cell .v{font-size:12.5px;font-weight:600;color:#1c2536;margin-top:2px;word-break:break-word}
-.model-test-ok{color:#15803d}.model-test-bad{color:#b91c1c}
-.model-test-err{margin-top:8px;font-size:11.5px;color:#b91c1c;white-space:pre-wrap;word-break:break-word;max-height:180px;overflow:auto}
-.chain-pick,.auto-rule-pick{flex-shrink:0;padding:0 8px;font-size:11.5px;white-space:nowrap}
-#chain-table td:nth-child(2){min-width:260px}
-.auto-rule-rows .auto-rule-target{min-width:110px}
-#sec-auto-routes .auto-rule-add{margin-top:2px}
-.cat-test-cell{white-space:nowrap}
-.cat-test-result{display:inline-block;min-width:44px;font-variant-numeric:tabular-nums}
-.sec-nav{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:16px;position:sticky;top:0;z-index:20;
-  padding:8px 0 10px;margin-top:-8px;background:rgba(243,245,249,.94);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
-.sec-nav a{display:inline-flex;align-items:center;padding:5px 13px;border-radius:var(--r-pill);font-size:12.5px;
-  color:#5b6b84;background:#fff;border:1px solid var(--line);transition:all .13s ease}
-.sec-nav a:hover{color:var(--acc);border-color:#b9cdf3;background:#f6f9ff}
-.sec-nav a.danger{color:#dc2626}
-.sec-nav a.danger:hover{border-color:#f3b4b4;background:#fff5f5}
-#pane-settings .card[id]{scroll-margin-top:64px}
-.routing-graph{position:relative;min-height:360px;overflow:auto;border:1px solid #e5ebf4;border-radius:12px;background:radial-gradient(circle at 15% 20%,#f5f8ff 0,#fff 42%),#fff;padding:18px}
-.routing-graph-canvas{position:relative;min-width:860px;min-height:320px}
-.routing-graph-edge{position:absolute;height:2px;transform-origin:0 50%;background:#cbd7ea;pointer-events:none;opacity:.9}
-.routing-graph-node{position:absolute;min-width:126px;max-width:190px;padding:9px 11px;border:1px solid #dce5f2;border-radius:10px;background:#fff;box-shadow:0 3px 10px rgba(30,55,100,.08);cursor:grab;user-select:none;z-index:2}
-.routing-graph-node:active{cursor:grabbing}.routing-graph-node b{display:block;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.routing-graph-node small{display:block;color:#8492a6;font-size:10.5px;margin-top:3px}
-.routing-graph-node.upstream{border-left:4px solid #3b82f6}.routing-graph-node.model{border-left:4px solid #10b981}.routing-graph-node.chain{border-left:4px solid #8b5cf6}.routing-graph-node.auto{border-left:4px solid #f59e0b}
-.routing-graph-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.routing-graph-toolbar .form-range{width:140px}.routing-graph-legend{display:flex;gap:10px;flex-wrap:wrap;font-size:11px;color:#64748b}.routing-graph-legend i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px}.routing-graph-json{font-family:ui-monospace,monospace;font-size:11px;min-height:130px}
-#pane-catalog .table-responsive{max-height:68vh;overflow:auto}
-#pane-catalog thead th{position:sticky;top:0;z-index:2;box-shadow:inset 0 -1px 0 var(--line)}
-#pane-catalog #cat-rows td:nth-child(2){white-space:nowrap}
-#pane-catalog #cat-rows td:nth-child(3){min-width:190px}
-#pane-catalog #cat-rows td:nth-child(10){white-space:nowrap}
-#pane-catalog .cat-price{max-width:230px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom}
-#cat-summary .stat .num{font-size:1.3rem}
-#cat-summary .stat .sub{font-size:11px}
-.card{border:1px solid var(--line);border-radius:var(--r);background:#fff;transition:box-shadow .16s ease,border-color .16s ease,transform .16s ease;
-  box-shadow:0 1px 2px rgba(16,24,40,.04),0 1px 3px rgba(16,24,40,.03)}
-.card:hover{border-color:#dbe2ec}
-.card:has(>.table-responsive){overflow:hidden}
-.card>.table-responsive>.table>:last-child>*>:first-child,.card>.table-responsive>.table>:last-child>*>:last-child{border-radius:0}
-.card-header{background:#fff;border-bottom:1px solid var(--line);font-weight:600;font-size:13px;letter-spacing:.2px;color:#2c3a52;
-  border-radius:var(--r) var(--r) 0 0!important;padding:.6rem .95rem}
-.table{font-size:13px;margin-bottom:0;--bs-table-border-color:#eef2f7}
-.table thead th{color:#8492a6;font-weight:600;font-size:11.5px;letter-spacing:.5px;background:#fafbfd;border-bottom:1px solid var(--line);white-space:nowrap}
-.table td,.table th{padding:.5rem .65rem}
-.table>:not(caption)>*>*:first-child{padding-left:.95rem}
-.table>:not(caption)>*>*:last-child{padding-right:.95rem}
-.table-hover tbody tr:hover{background:#f7f9fc}
-.table tbody tr{transition:background .12s ease}
-.stat{padding:.95rem 1.05rem;position:relative;overflow:hidden}
-.stat .stat-lbl .bi{font-size:14px;color:#98a3b8;flex-shrink:0}
-.stat .stat-lbl{margin-bottom:2px}
-.stat .lbl{font-size:12px;color:var(--mut);letter-spacing:.3px}
-.stat .num{font-size:1.45rem;font-weight:700;line-height:1.3;font-variant-numeric:tabular-nums;letter-spacing:-.2px}
-.stat .sub{font-size:11.5px;color:#98a3b8}
-.stat::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;border-radius:0 2px 2px 0;background:transparent}
-.stat.accent::before{background:var(--acc)}
-.stat.green::before{background:#16a34a}
-.stat.red::before{background:#dc2626}
-.stat.amber::before{background:#d97706}
-.an-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:14px}
-.an-range{display:inline-flex;background:#eef2f8;border-radius:9px;padding:3px;gap:2px}
-.an-range button{border:0;background:transparent;color:#5b6b84;font-size:12.5px;padding:5px 14px;border-radius:7px;font-weight:500;transition:all .12s ease}
-.an-range button:hover{color:#1c2536}
-.an-range button.active{background:#fff;color:#1c2536;box-shadow:0 1px 3px rgba(16,24,40,.12);font-weight:600}
-.an-card-body{min-height:214px;display:flex;align-items:center;justify-content:center}
-.an-donut-wrap{display:flex;align-items:center;gap:16px;width:100%}
-.an-donut{width:150px;height:150px;flex-shrink:0}
-.an-donut text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif}
-.an-legend{flex:1;min-width:0;display:grid;gap:7px;align-content:center}
-.an-legend-row{display:grid;grid-template-columns:8px minmax(0,1fr) auto auto;gap:8px;align-items:center;font-size:12px}
-.an-dot{width:8px;height:8px;border-radius:50%;flex-shrink:0}
-.an-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#3d4b61}
-.an-count{font-variant-numeric:tabular-nums;color:#1c2536;font-weight:600}
-.an-pct{font-variant-numeric:tabular-nums;color:#98a3b8;min-width:40px;text-align:right}
-.an-empty{width:100%;text-align:center;color:#98a3b8;font-size:12px;padding:28px 0}
-.an-trend{display:flex;align-items:flex-end;gap:10px;height:190px;padding:10px 4px 0;overflow-x:auto}
-.an-col{flex:1;min-width:24px;display:flex;flex-direction:column;align-items:center;gap:6px;height:100%}
-.an-bars{flex:1;width:100%;max-width:40px;display:flex;flex-direction:column;justify-content:flex-end;gap:2px}
-.an-bar{width:100%;border-radius:3px 3px 0 0;transition:height .2s ease}
-.an-bar.ok{background:#3b82f6}
-.an-bar.fail{background:#f87171}
-.an-day{font-size:10.5px;color:#98a3b8;white-space:nowrap}
-.an-share{display:flex;align-items:center;gap:8px;min-width:130px}
-.an-share-bar{flex:1;height:6px;border-radius:3px;background:#eef2f8;overflow:hidden}
-.an-share-bar i{display:block;height:100%;border-radius:3px;background:#3b82f6}
-.an-share span{font-size:11.5px;color:#8492a6;font-variant-numeric:tabular-nums;min-width:38px;text-align:right}
-.card.stat:hover{box-shadow:0 8px 22px rgba(16,24,40,.09);transform:translateY(-1px);border-color:#d5deea}
-.key-mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.86em}
-.table .key-mono{white-space:nowrap}
-pre{background:#0d1526;color:#dbe5f5;padding:1rem 1.1rem;border-radius:10px;font-size:.82em;overflow-x:auto;border:0;
-  box-shadow:inset 0 0 0 1px rgba(255,255,255,.055)}
-.err-cell{white-space:normal!important;max-width:280px}
-.ui-mask{position:fixed;inset:0;background:rgba(12,18,32,.42);backdrop-filter:blur(3px);z-index:3000;display:flex;align-items:center;justify-content:center}
-.ui-dialog{background:#fff;border-radius:14px;padding:18px 20px;width:340px;max-width:92vw;
-  box-shadow:0 24px 64px rgba(12,18,32,.3);animation:popin .16s ease}
-.ui-dialog.wide{width:660px;max-height:82vh;display:flex;flex-direction:column;padding:16px 18px}
-.ui-dialog .ui-body-flex{overflow-y:auto;min-height:0}
-.ui-title-row{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-shrink:0}
-.ui-title-row .t{font-weight:700;font-size:14px}
-.ui-close{border:0;background:transparent;color:#98a3b8;font-size:18px;line-height:1;padding:2px 6px;border-radius:6px;cursor:pointer}
-.ui-close:hover{background:#f1f5f9;color:#334155}
-
-.conv{display:flex;flex-direction:column;gap:9px;padding:2px 1px}
-.conv .cmsg{display:flex;gap:9px;align-items:flex-start;font-size:13px}
-.conv .crole{flex-shrink:0;min-width:56px;text-align:center;font-size:11px;font-weight:600;
-  padding:2.5px 8px;border-radius:var(--r-pill);margin-top:2px}
-.crole.r-system{background:rgba(108,117,125,.13);color:#6c757d}
-.crole.r-user{background:rgba(47,111,237,.13);color:#2f5bc7}
-.crole.r-assistant{background:rgba(25,135,84,.13);color:#198754}
-.conv .ctext{flex:1;white-space:pre-wrap;word-break:break-word;background:#f6f8fb;
-  border:1px solid #eef2f7;border-radius:var(--r);padding:8px 12px;line-height:1.6}
-.conv .cthink{color:#9d7bb8}
-.conv .cmeta{font-size:11.5px;color:#98a3b8;padding-left:65px}
-@keyframes popin{from{opacity:0;transform:scale(.96) translateY(4px)}to{opacity:1;transform:none}}
-.ui-title{font-weight:700;font-size:14px;margin-bottom:8px}
-.ui-msg{font-size:13px;color:var(--txt);white-space:pre-line}
-.ui-foot{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
-.grp-row td{background:#eef3fa!important;font-weight:600;font-size:12.5px;color:#334155}
-.dot{width:15px;height:15px;border-radius:4px;display:inline-block;margin-right:3px;box-shadow:inset 0 0 0 1px rgba(15,23,42,.05)}
-.dot.ok{background:#16a34a}.dot.fail{background:#dc2626}.dot.empty{background:#e2e8f0}
-.chev{transition:transform .18s ease;color:#94a3b8;cursor:pointer;font-size:12px}
-tr.open .chev{transform:rotate(90deg);color:var(--acc)}
-tr.krow{cursor:pointer}
-tr.krow.open>td{border-bottom:0}
-.detail-row>td{background:#fafbfd;padding:0!important;border-top:0}
-.kpanel{padding:13px 16px;border-top:1px dashed var(--line);background:#fafbfd}
-
-
-.btn{border-radius:var(--r-sm);font-size:13px;white-space:nowrap;transition:all .15s ease;--bs-btn-font-size:13px}
-.btn-sm{border-radius:var(--r-sm);padding:.3rem .68rem;--bs-btn-padding-y:.3rem}
-.btn-primary{background:linear-gradient(135deg,#3576f0,#2a5ce0);border-color:transparent;box-shadow:0 1px 3px rgba(37,99,235,.28)}
-.btn-primary:hover{background:linear-gradient(135deg,#2a5ce0,#1f4fd0);border-color:transparent;
-  box-shadow:0 3px 12px rgba(37,99,235,.35);transform:translateY(-1px)}
-.btn-outline-secondary{--bs-btn-color:#5b6b84;--bs-btn-border-color:#d3dbe7;--bs-btn-hover-bg:#f2f5fa;
-  --bs-btn-hover-border-color:#c4cfdf;--bs-btn-hover-color:#3a4a63;--bs-btn-active-bg:#eaeff7}
-.btn-outline-primary{--bs-btn-color:var(--acc);--bs-btn-border-color:#b9cdf3;--bs-btn-hover-bg:var(--acc);--bs-btn-hover-border-color:var(--acc)}
-.btn-outline-danger:hover{color:#fff}
-.btn:focus-visible{box-shadow:0 0 0 .2rem rgba(47,111,237,.18)}
-.form-control,.form-select{border-radius:var(--r-sm);border-color:#dde4ee}
-.form-control-sm,.form-select-sm{font-size:13px}
-.form-control:hover,.form-select:hover{border-color:#c9d4e4}
-.form-control:focus,.form-select:focus{border-color:var(--acc);box-shadow:0 0 0 .18rem rgba(47,111,237,.13)}
-.form-check-input:checked{background-color:var(--acc);border-color:var(--acc)}
-.form-check-input:focus{box-shadow:0 0 0 .18rem rgba(47,111,237,.15);border-color:#b9c8e4}
-.form-label{font-size:12px;color:var(--mut);margin-bottom:3px}
-.badge{font-weight:600;letter-spacing:.2px;border-radius:var(--r-pill);font-size:11px;padding:.34em .72em}
-.card-header.py-1{border-radius:var(--r) var(--r) 0 0!important}
-summary{user-select:none}
-::-webkit-scrollbar{width:8px;height:8px}
-::-webkit-scrollbar-track{background:transparent}
-::-webkit-scrollbar-thumb{background:#c6d0de;border-radius:6px}
-::-webkit-scrollbar-thumb:hover{background:#9fadc2}
-.toast{border-radius:var(--r-md);box-shadow:0 8px 28px rgba(16,24,40,.18)}
-
-
-.kpanel .mini{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
-.kpanel .chip{background:#fff;border:1px solid var(--line);border-radius:var(--r-sm);padding:6px 11px;font-size:12px;min-width:96px;
-  box-shadow:0 1px 2px rgba(16,24,40,.04)}
-.kpanel .chip b{display:block;font-size:13.5px;font-weight:700;font-variant-numeric:tabular-nums}
-.kpanel .chip span{color:var(--mut)}
-.score-hi{color:#16a34a;font-weight:700}
-.score-mid{color:#d97706;font-weight:700}
-.score-lo{color:#dc2626;font-weight:700}
-#poolmap .pm-group{margin-bottom:10px}
-#poolmap .pm-group:last-child{margin-bottom:0}
-#poolmap .pm-head{display:flex;align-items:center;gap:8px;font-size:12px;color:#5b6b84;margin-bottom:5px}
-#poolmap .pm-head b{color:#334155;font-weight:600}
-#poolmap .pm-head .pm-dot{width:8px;height:8px;border-radius:50%}
-#poolmap .pm-cells{display:flex;flex-wrap:wrap;gap:3px}
-#poolmap .cell{width:13px;height:13px;border-radius:3px;cursor:help;transition:transform .1s ease;display:inline-block}
-#poolmap .cell:hover{transform:scale(1.35)}
-#poolmap .cell.s0{background:#16a34a}
-#poolmap .cell.s1{background:#d97706}
-#poolmap .cell.s2{background:#dc2626}
-details.upgrp{border:1px solid var(--line);border-radius:var(--r-md);padding:9px 13px;background:#f8fafd;transition:background .14s ease}
-details.upgrp summary{cursor:pointer;font-size:13px;font-weight:600;color:#334155;user-select:none}
-details.upgrp[open]{background:#fff}
-.pover-editor,.tdef-editor{background:#f8fafd;border:1px solid #e4eaf3;border-radius:var(--r-md);padding:12px}
-.pover-list{display:flex;flex-wrap:wrap;gap:6px;min-height:32px}
-.pover-item{display:inline-flex;align-items:center;gap:6px;background:#fff;border:1px solid #e4eaf3;border-radius:var(--r-sm);
-  padding:4px 10px;font-size:12px;box-shadow:0 1px 2px rgba(16,24,40,.04)}
-.pover-item .pover-scope{color:#6b7280;font-weight:500}
-.pover-item .pover-kv{color:#111827}
-.pover-item .pover-del{color:#dc2626;cursor:pointer;padding:0 2px;font-weight:700}
-.pover-item .pover-del:hover{color:#991b1b}
-.badge.bg-primary-subtle{background-color:rgba(47,111,237,.13);color:#2f5bc7}
-.badge.bg-info-subtle{background-color:rgba(13,202,240,.13);color:#0e7a8a}
-.badge.bg-warning-subtle{background-color:rgba(255,193,7,.16);color:#a07400}
-.badge.bg-success-subtle{background-color:rgba(25,135,84,.13);color:#198754}
-.badge.bg-danger-subtle{background-color:rgba(220,53,69,.13);color:#d33b4c}
-.badge.bg-secondary-subtle{background-color:rgba(108,117,125,.13);color:#6c757d}
-.badge-free{background:#d1fae5;color:#047857;font-weight:600}
-.badge-paid{background:#fef3c7;color:#92400e;font-weight:600}
-.price-input{width:100px}
-.badge.bg-purple-subtle{background-color:rgba(111,66,193,.13);color:#6f42c1}
-.nav-pills .nav-link{border-radius:var(--r-sm)}
-@media(max-width:860px){
-  .layout{flex-direction:column}
-  .sidebar{width:100%;height:auto;position:static;flex-direction:column}
-  .brand{justify-content:center}
-  .sidebar .nav-label{display:none}
-  .sidebar nav{display:flex;flex-wrap:wrap;padding:6px}
-  .sidebar nav a{margin-bottom:0}
-  .sidebar nav a.active{border-left:0}
-  .sidebar nav a.active::before{display:none}
-  .content{padding:14px}
-}
-.price-flash{animation:priceflash 1.4s ease-out}
-@keyframes priceflash{0%{background:#fff3cd}100%{background:transparent}}
-
-/* 统一视觉细节：更清晰的层级、焦点态与表格可读性 */
-.pane-title{font-size:18px;margin-bottom:16px}
-.card{box-shadow:0 1px 2px rgba(16,24,40,.025)}
-.card-header{padding:11px 18px}
-.form-label{font-weight:600;color:#475569;letter-spacing:.1px}
-.form-text{font-size:11px;color:#8a97aa;line-height:1.55}
-.btn{font-weight:500;transition:background .14s ease,border-color .14s ease,box-shadow .14s ease,transform .1s ease}
-.btn:active{transform:translateY(.5px)}
-.btn-sm{font-size:12px}
-.btn:focus-visible,.form-control:focus-visible,.form-select:focus-visible,textarea:focus-visible{outline:none;box-shadow:var(--ring)}
-code{background:#f5f7fb;border:1px solid #e8edf5;border-radius:5px;padding:1px 5px;color:#2f5bc7;font-size:.92em}
-.hint{font-size:12px;color:#7b8799;line-height:1.6}
-.table thead th{background:linear-gradient(180deg,#fbfcfe,#f7f9fc)}
-.table-hover tbody tr:hover{background:#f8faff}
-.table-responsive{scrollbar-width:thin}
-.sidebar nav a:focus-visible,.sidebar .foot a:focus-visible{outline:2px solid rgba(125,170,255,.65);outline-offset:1px}
-@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.001ms!important;transition-duration:.001ms!important}}
-</style>
 <link rel="stylesheet" href="/assets/ui.css?v={{VERSION}}">
 <script src="/assets/ui.js?v={{VERSION}}"></script>
 </head>
 <body data-page="admin">
 <div class="layout">
 <aside class="sidebar">
-  <div class="brand"><span class="mark">言</span><span class="bt">言灵中转<small>管理后台</small></span></div>
+  <div class="brand"><span class="mark"><img src="/assets/lingyan.svg" alt="言灵中转"></span><span class="bt">言灵中转<small>管理后台</small></span></div>
   <nav>
     <div class="nav-label">监控</div>
     <a href="javascript:void(0)" data-pane="dash" class="active"><i class="bi bi-speedometer2"></i>仪表盘</a>
@@ -396,8 +31,6 @@ code{background:#f5f7fb;border:1px solid #e8edf5;border-radius:5px;padding:1px 5
     <a href="javascript:void(0)" data-pane="tokens"><i class="bi bi-shield-lock"></i>访问令牌</a>
     <a href="javascript:void(0)" data-pane="users"><i class="bi bi-people"></i>用户</a>
     <a href="javascript:void(0)" data-pane="intercept"><i class="bi bi-slash-circle"></i>拦截</a>
-    <div class="nav-label">客户端</div>
-    <a href="javascript:void(0)" data-pane="client01"><i class="bi bi-phone"></i>01Code</a>
     <div class="nav-label">数据</div>
     <a href="/webclaw" target="_blank" rel="noopener"><i class="bi bi-chat-dots"></i>WebClaw 测试台</a>
     <a href="javascript:void(0)" data-pane="training"><i class="bi bi-collection"></i>训练资料</a>
@@ -844,7 +477,7 @@ code{background:#f5f7fb;border:1px solid #e8edf5;border-radius:5px;padding:1px 5
     </div>
     <div class="card-body">
       <div class="form-text mb-2">蓝色为渠道，绿色为模型，紫色为降级链，橙色为 Auto。拖动节点只保存布局，不改变现有业务配置；业务关系仍通过下方编辑器维护。</div>
-      <div class="routing-graph-legend mb-2"><span><i style="background:#3b82f6"></i>渠道</span><span><i style="background:#10b981"></i>模型</span><span><i style="background:#8b5cf6"></i>链路</span><span><i style="background:#f59e0b"></i>Auto</span></div>
+      <div class="routing-graph-legend mb-2"><span><i style="background:#B77D1E"></i>渠道</span><span><i style="background:#2E7D52"></i>模型</span><span><i style="background:#C98B22"></i>链路</span><span><i style="background:#966317"></i>Auto</span></div>
       <div class="routing-graph" id="routing-graph"><div class="routing-graph-canvas" id="routing-graph-canvas"></div></div>
       <div class="row g-2 mt-3 align-items-end">
         <div class="col-6 col-md-2"><label class="form-label small">成本权重</label><input id="score-weight-cost" class="form-control form-control-sm" type="number" min="0" max="1" step=".05"></div>
@@ -895,152 +528,6 @@ code{background:#f5f7fb;border:1px solid #e8edf5;border-radius:5px;padding:1px 5
       <div class="form-text mb-3">每个 Auto 是对外的一个模型名，按顺序匹配自己的规则；用户只看到 Auto 名称，按该 Auto 的价格计费。目标可以是已接入模型或上面的路由链路。</div>
       <div id="auto-route-list" class="auto-route-list"></div>
       <div class="form-text text-danger" id="auto-err"></div>
-    </div>
-  </div>
-</section>
-
-<section class="pane" id="pane-client01">
-  <h2 class="pane-title">01Code 客户端</h2>
-  <div class="hint mb-3">官方桌面客户端登录后会拉取 <code>/v1/client/ads</code>。广告可配置为居中弹窗、右下角卡片或对话内工具调用下方；设备签名与 attest 通过后可按配置享受优惠。</div>
-  <div class="row g-3 mb-3" id="c01-stats"></div>
-  <div class="card mb-3">
-    <div class="card-header d-flex flex-wrap align-items-center gap-2">
-      <span><i class="bi bi-bar-chart me-2 text-muted"></i>广告投放数据</span>
-      <div class="ms-auto d-flex gap-2">
-        <button id="c01-stat-refresh" class="btn btn-sm btn-outline-secondary" type="button">刷新</button>
-        <button id="c01-stat-reset" class="btn btn-sm btn-outline-danger" type="button">清空统计</button>
-      </div>
-    </div>
-    <div class="card-body">
-      <div class="row g-4 align-items-start">
-        <div class="col-lg-5"><div id="c01-ad-pie"></div></div>
-        <div class="col-lg-7">
-          <div class="table-responsive">
-            <table class="table table-sm align-middle mb-0 c01-stat-table">
-              <thead><tr><th>广告</th><th class="text-end">曝光</th><th class="text-end">独立用户</th><th class="text-end">点击</th><th class="text-end">CTR</th><th class="text-end">关闭</th></tr></thead>
-              <tbody id="c01-stat-rows"></tbody>
-            </table>
-          </div>
-          <div id="c01-stat-empty" class="c01-empty d-none"><i class="bi bi-bar-chart"></i><div class="t">暂无投放数据</div><div class="s">客户端真正展示广告后会在这里累计曝光与点击。</div></div>
-        </div>
-      </div>
-      <div class="form-text mt-2">曝光按客户端实际渲染计数；(广告, 用户) 去重得到独立用户数，点击率 = 点击 / 曝光。</div>
-    </div>
-  </div>
-  <div class="card mb-3">
-    <div class="card-header d-flex flex-wrap align-items-center gap-2">
-      <span><i class="bi bi-badge-ad me-2 text-muted"></i>广告弹窗</span>
-      <div class="ms-auto d-flex flex-wrap gap-2">
-        <button id="c01-ad-prompt" class="btn btn-sm btn-outline-secondary" type="button">复制生成提示词</button>
-        <button id="c01-ad-import" class="btn btn-sm btn-outline-secondary" type="button">从 JSON 导入</button>
-        <button id="c01-ad-new" class="btn btn-sm btn-primary" type="button">新建广告</button>
-      </div>
-    </div>
-    <div class="card-body">
-      <div class="table-responsive">
-        <table class="table table-sm align-middle mb-0 c01-ad-table">
-          <thead><tr>
-            <th style="width:64px">状态</th>
-            <th>广告</th>
-            <th style="width:92px">位置</th>
-            <th style="width:110px">投放</th>
-            <th style="width:132px">频次</th>
-            <th style="width:160px">时间窗</th>
-            <th class="text-end" style="width:230px">操作</th>
-          </tr></thead>
-          <tbody id="c01-ad-rows"></tbody>
-        </table>
-      </div>
-      <div id="c01-ad-empty" class="c01-empty d-none">
-        <i class="bi bi-badge-ad"></i>
-        <div class="t">还没有广告</div>
-        <div class="s">新建一条，或把运营助手生成的 JSON 直接导入。</div>
-      </div>
-      <div class="form-text mt-2">客户端每 30 分钟最多拉取一次；曝光次数与冷却时间保存在客户端本地，不会无限重复。</div>
-    </div>
-  </div>
-  <div class="row g-3">
-    <div class="col-xl-7">
-      <div class="card h-100">
-        <div class="card-header"><i class="bi bi-sliders me-2 text-muted"></i>客户端设置</div>
-        <div class="card-body">
-          <div class="row g-3">
-            <div class="col-md-6">
-              <div class="form-check form-switch">
-                <input class="form-check-input" type="checkbox" id="c01-ads-enabled">
-                <label class="form-check-label small" for="c01-ads-enabled">启用广告接口</label>
-                <div class="form-text">关闭后客户端收到空列表，不再展示任何广告。</div>
-              </div>
-            </div>
-            <div class="col-md-6">
-              <div class="form-check form-switch">
-                <input class="form-check-input" type="checkbox" id="c01-free-only">
-                <label class="form-check-label small" for="c01-free-only">仅免费模型展示</label>
-                <div class="form-text">全局限制：只在当前模型为免费时展示广告。</div>
-              </div>
-            </div>
-            <div class="col-12"><hr class="my-1"></div>
-            <div class="col-md-6">
-              <div class="form-check form-switch">
-                <input class="form-check-input" type="checkbox" id="c01-attest-enabled">
-                <label class="form-check-label small" for="c01-attest-enabled">启用设备签名与 attest 验证</label>
-                <div class="form-text">验证失败的请求仍按普通调用处理，不会拒绝。</div>
-              </div>
-            </div>
-            <div class="col-md-6">
-              <label class="form-label" for="c01-secret">共享密钥</label>
-              <input type="password" class="form-control form-control-sm font-monospace" id="c01-secret" autocomplete="new-password" placeholder="留空保持不变">
-              <div class="d-flex justify-content-between align-items-center mt-1">
-                <span class="form-text mb-0" id="c01-secret-state">未配置</span>
-                <label class="form-check-label small text-danger"><input class="form-check-input me-1" type="checkbox" id="c01-secret-clear">清除密钥</label>
-              </div>
-            </div>
-            <div class="col-md-4">
-              <label class="form-label" for="c01-discount">支付比例 · %</label>
-              <input type="number" min="10" max="100" step="1" class="form-control form-control-sm" id="c01-discount">
-              <div class="form-text">100 = 原价；90 = 九折（客户端显示绿色 10% 折扣）。</div>
-            </div>
-            <div class="col-md-4">
-              <label class="form-label" for="c01-minver">最低优惠版本</label>
-              <input class="form-control form-control-sm font-monospace" id="c01-minver" placeholder="如 0.0.2，留空不限">
-            </div>
-            <div class="col-md-4">
-              <label class="form-label">客户端优惠标记</label>
-              <div class="c01-benefit-preview">
-                <span class="c01-pill gold" id="c01-benefit-gold">限免</span>
-                <span class="c01-pill green" id="c01-benefit-green">50%</span>
-              </div>
-              <div class="form-text" id="c01-benefit-note">限免模型显示金色「限免」；其他付费模型按优惠比例显示绿色折扣。</div>
-            </div>
-            <div class="col-12">
-              <label class="form-label" for="c01-free-models">限免模型（官方客户端）</label>
-              <div class="d-flex gap-1 align-items-start">
-                <textarea class="form-control form-control-sm font-monospace c01-free-models" id="c01-free-models" rows="2" placeholder="每行一个模型名"></textarea>
-                <button class="btn btn-sm btn-outline-secondary" id="c01-free-pick" type="button">选择</button>
-              </div>
-              <div id="c01-free-chips" class="c01-free-chips"></div>
-              <div class="form-text">验证通过的 01Code 客户端调用这些模型按 0 计费，并在模型列表显示金色「限免」。</div>
-            </div>
-            <div class="col-12 d-flex align-items-center gap-2">
-              <button class="btn btn-sm btn-primary" id="c01-save" type="button">保存客户端设置</button>
-              <span class="form-text mb-0" id="c01-save-state"></span>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-    <div class="col-xl-5">
-      <div class="card h-100">
-        <div class="card-header"><i class="bi bi-shield-check me-2 text-muted"></i>设备登录与接入状态</div>
-        <div class="card-body">
-          <div class="c01-device-row"><span>设备码登录</span><b id="c01-device-state">—</b></div>
-          <div class="c01-device-row"><span>公网入口</span><code id="c01-origin">—</code></div>
-          <div class="c01-device-row"><span>广告接口</span><code>GET /v1/client/ads</code></div>
-          <div class="c01-device-row"><span>attest 接口</span><code>POST /api/client/attest</code></div>
-          <div class="form-text mt-3">公网入口、可信反代与设备登录开关在「设置 → 登录与设备」中维护。</div>
-          <button class="btn btn-sm btn-outline-primary mt-1" id="c01-goto-device" type="button">前往设备设置</button>
-        </div>
-      </div>
     </div>
   </div>
 </section>
@@ -1100,8 +587,8 @@ code{background:#f5f7fb;border:1px solid #e8edf5;border-radius:5px;padding:1px 5
       <div class="row g-2 align-items-end">
         <div class="col-md-3"><label class="form-label" for="usr-name">用户名</label>
           <input class="form-control form-control-sm" id="usr-name" minlength="6" maxlength="16" placeholder="6-16 位"></div>
-        <div class="col-md-3"><label class="form-label" for="usr-email">邮箱（可选）</label>
-          <input class="form-control form-control-sm" id="usr-email" type="email" placeholder="用于找回密码"></div>
+        <div class="col-md-3"><label class="form-label" for="usr-email">邮箱</label>
+          <input class="form-control form-control-sm" id="usr-email" type="email" placeholder="用于登录和找回密码" required></div>
         <div class="col-md-3"><label class="form-label" for="usr-pw">初始密码</label>
           <input class="form-control form-control-sm" id="usr-pw" placeholder="至少 6 位"></div>
         <div class="col-md-2"><label class="form-label" for="usr-bal">初始余额 · 元</label>
@@ -1387,20 +874,14 @@ code{background:#f5f7fb;border:1px solid #e8edf5;border-radius:5px;padding:1px 5
         </div>
       </div>
       <div class="card mb-3" id="sec-device">
-        <div class="card-header"><i class="bi bi-shield-lock me-2 text-muted"></i>登录与设备</div>
+        <div class="card-header"><i class="bi bi-shield-lock me-2 text-muted"></i>访问地址</div>
         <div class="card-body">
           <div class="row g-3">
-            <div class="col-md-6"><label class="form-label" for="set-origin">公网 HTTPS 入口</label>
+            <div class="col-12"><label class="form-label" for="set-origin">公开访问地址</label>
               <input class="form-control form-control-sm font-monospace" id="set-origin" placeholder="https://gateway.example.com"></div>
-            <div class="col-md-6"><label class="form-label" for="set-trusted">可信反代 IP</label>
-              <input class="form-control form-control-sm font-monospace" id="set-trusted" placeholder="127.0.0.1,::1"></div>
             <div class="col-12"><label class="form-label" for="set-allowed-origins">允许的登录来源</label>
-              <input class="form-control form-control-sm font-monospace" id="set-allowed-origins" placeholder="https://ai.gzmath.cn, https://cdn.example.com">
+              <input class="form-control form-control-sm font-monospace" id="set-allowed-origins" placeholder="https://example.com, https://cdn.example.com">
               <div class="form-text">每行或逗号分隔；支持 https://域名、域名、*.example.com。CDN 回源导致 Host 不一致时填写。</div></div>
-            <div class="col-12"><div class="form-check form-switch">
-              <input class="form-check-input" type="checkbox" id="set-deviceon">
-              <label class="form-check-label small" for="set-deviceon">允许 01Code 设备码登录</label>
-              <div class="form-text">关闭后该客户端无法登录，设备相关接口返回 404。</div></div></div>
           </div>
         </div>
       </div>

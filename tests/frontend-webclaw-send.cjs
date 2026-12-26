@@ -55,18 +55,20 @@ class El {
 
 function makeDoc() {
   const nodes = new Map();
+  const accessOpts = [-1,0,1,2].map(m => { const e = new El('button'); e.dataset.mode = String(m); return e; });
   const get = id => {
     if (!nodes.has(id)) nodes.set(id, new El('div'));
     return nodes.get(id);
   };
   return {
     nodes,
+    accessOpts,
     get,
     document: {
       readyState: 'complete',
       getElementById: get,
       querySelector: sel => get(sel),
-      querySelectorAll: () => [],
+      querySelectorAll: sel => sel === '#wc-access-pop .access-opt' ? accessOpts : [],
       createElement: t => new El(t),
       createTextNode: t => ({nodeType: 3, textContent: String(t)}),
       addEventListener() {},
@@ -171,7 +173,7 @@ function fetchStub(url, init = {}) {
 
 /* ---------------------------------------------------------------- 装配 */
 
-const {document, get} = makeDoc();
+const {document, get, accessOpts} = makeDoc();
 const ctx = vm.createContext({
   window: {
     NGW: {base: '/', csrf: 'csrf-test', mode: 'admin', who: 'admin'},
@@ -312,7 +314,7 @@ const ok = (label, fn) => { fn(); n++; console.log('PASS ' + label); };
 
   // Real browser tool runtime + real send loop, with a model stub only.
   await get('#wc-attach-file').onchange({target:{files:[{name:'input.txt',size:6,text:async()=> 'source'}],value:'x'}});
-  get('#wc-agent').checked = true; get('#wc-agent').onchange();
+  accessOpts[2].onclick();
   get('#wc-model').value = 'agent-model'; get('#wc-stream').checked = true;
   get('#wc-input').value = '读取 input.txt 并写入 result.md';
   await get('#wc-send').onclick();
@@ -345,7 +347,7 @@ const ok = (label, fn) => { fn(); n++; console.log('PASS ' + label); };
   ok('非流式 Agent 也完成三轮工具循环', () => assert.equal(agentStep,3));
 
   agentStep = 0;
-  get('#wc-model').value = 'dsml-model'; get('#wc-agent').checked = true; get('#wc-stream').checked = true;
+  get('#wc-model').value = 'dsml-model'; accessOpts[1].onclick(); get('#wc-stream').checked = true;
   get('#wc-input').value = '用 DSML 写两个文件';
   await get('#wc-send').onclick();
   await flush(60);

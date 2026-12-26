@@ -70,10 +70,19 @@ const GROUPS: &[(&str, &[&str])] = &[
     ("sessions", &["sessions"]),
     ("intercepted", &["intercepted"]),
     ("queue", &["queue"]),
-    ("users", &["users", "user_tokens", "user_logs", "user_logs_paid", "user_logs_free", "user_rpm", "fund_logs"]),
-    ("mail", &["email_codes", "pw_resets"]),
-    ("device_usage", &["device_usage"]),
-    ("client01", &["client01_devices", "client01_tokens", "client01_ad_stats", "client01_ad_seen"]),
+    (
+        "users",
+        &[
+            "users",
+            "user_tokens",
+            "user_logs",
+            "user_logs_paid",
+            "user_logs_free",
+            "user_rpm",
+            "fund_logs",
+        ],
+    ),
+    ("mail", &["email_codes", "password_codes", "pw_resets"]),
     (
         "metrics",
         &[
@@ -137,10 +146,8 @@ pub fn default_config() -> Vec<(&'static str, Value)> {
         ("score_weight_availability", json!(0.25)),
         ("score_weight_priority", json!(0.25)),
         ("transparent_upstream", json!(false)),
-        ("device_login_enabled", json!(true)),
         ("public_origin", json!("")),
         ("allowed_origins", json!("")),
-        ("trusted_proxies", json!("")),
         ("recovery_enabled", json!(true)),
         ("recovery_max_ms", json!(600000)),
         ("tool_compact_enabled", json!(true)),
@@ -159,7 +166,10 @@ pub fn default_config() -> Vec<(&'static str, Value)> {
         ("ttfb_timeout", json!(60)),
         ("sse_idle_timeout", json!(60)),
         ("pool_max_connections", json!(400)),
-        ("upstream_base", json!("https://integrate.api.nvidia.com/v1")),
+        (
+            "upstream_base",
+            json!("https://integrate.api.nvidia.com/v1"),
+        ),
         ("log_enabled", json!(true)),
         ("log_max", json!(200)),
         ("session_log_max", json!(100)),
@@ -172,14 +182,6 @@ pub fn default_config() -> Vec<(&'static str, Value)> {
         ("sign_enabled", json!(false)),
         ("sign_min", json!(0.001)),
         ("sign_max", json!(0.01)),
-        ("client01_ads_enabled", json!(true)),
-        ("client01_ads_free_only", json!(false)),
-        ("client01_ads", json!("")),
-        ("client01_attest_enabled", json!(false)),
-        ("client01_attest_secret", json!("")),
-        ("client01_discount_ratio", json!(1.0)),
-        ("client01_discount_min_version", json!("")),
-        ("client01_free_models", json!("")),
     ]
 }
 
@@ -193,7 +195,10 @@ pub const ADMIN_SESSION_TTL: i64 = 7 * 86400;
 pub fn session_cookie_at(cfg: &Value, issued: i64) -> String {
     let secret = util::str_or(cfg.get("session_secret"), "");
     let sid = util::rand_hex(16);
-    let sig = hmac_hex(secret.as_bytes(), format!("admin|{}|{}", issued, sid).as_bytes());
+    let sig = hmac_hex(
+        secret.as_bytes(),
+        format!("admin|{}|{}", issued, sid).as_bytes(),
+    );
     format!("v2.{}.{}.{}", issued, sid, sig)
 }
 
@@ -204,9 +209,13 @@ pub fn session_cookie(cfg: &Value) -> String {
 /// 解析管理员会话的 (签发时间, sid)；不校验签名。
 fn parse_admin_session(cookie: &str) -> Option<(i64, String)> {
     let mut parts = cookie.split('.');
-    let (Some("v2"), Some(issued_s), Some(sid), Some(_sig), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next(), parts.next())
-    else {
+    let (Some("v2"), Some(issued_s), Some(sid), Some(_sig), None) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
         return None;
     };
     let issued = issued_s.parse::<i64>().ok()?;
@@ -236,8 +245,7 @@ pub fn session_valid(cfg: &Value, cookie: &str) -> bool {
         .and_then(|v| v.as_array())
         .map(|a| {
             a.iter().any(|r| {
-                util::str_or(r.get("sid"), "") == sid
-                    && util::int_or(r.get("exp"), 0) > now
+                util::str_or(r.get("sid"), "") == sid && util::int_or(r.get("exp"), 0) > now
             })
         })
         .unwrap_or(false);
@@ -363,7 +371,8 @@ fn write_group_file(group: &str, payload: &str) -> Result<(), String> {
     }
     let mut file = options.open(&tmp).map_err(|e| e.to_string())?;
     use std::io::Write;
-    file.write_all(payload.as_bytes()).map_err(|e| e.to_string())?;
+    file.write_all(payload.as_bytes())
+        .map_err(|e| e.to_string())?;
     file.sync_all().map_err(|e| e.to_string())?;
     drop(file);
     fs::rename(&tmp, &path).map_err(|e| e.to_string())
@@ -393,7 +402,11 @@ fn recover_reward_journal() -> Result<(), String> {
             // Recover transactions committed by pre-1.7.60 releases, then leave these files archived.
             "wheels" => &["wheels", "prize_keys", "draw_logs", "draw_receipts"],
             "promo" => &["invite_events", "invite_members", "invite_hits"],
-            _ => GROUPS.iter().find(|(name, _)| name == group).map(|(_,keys)|*keys).ok_or("奖励事务包含未知表")?,
+            _ => GROUPS
+                .iter()
+                .find(|(name, _)| name == group)
+                .map(|(_, keys)| *keys)
+                .ok_or("奖励事务包含未知表")?,
         };
         let obj = value.as_object().ok_or("奖励事务表格式错误")?;
         if obj.keys().any(|k| !keys.contains(&k.as_str())) {
@@ -401,7 +414,10 @@ fn recover_reward_journal() -> Result<(), String> {
         }
     }
     for (group, value) in groups {
-        write_group_file(group, &serde_json::to_string(value).map_err(|e| e.to_string())?)?;
+        write_group_file(
+            group,
+            &serde_json::to_string(value).map_err(|e| e.to_string())?,
+        )?;
     }
     sync_db_dir();
     fs::remove_file(group_file(REWARD_JOURNAL)).map_err(|e| e.to_string())?;
@@ -411,14 +427,19 @@ fn recover_reward_journal() -> Result<(), String> {
 
 fn read_group_file(group: &str) -> Value {
     let path = group_file(group);
-    let Ok(raw) = fs::read(&path) else { return Value::Object(Obj::new()) };
+    let Ok(raw) = fs::read(&path) else {
+        return Value::Object(Obj::new());
+    };
     match serde_json::from_slice::<Value>(&raw) {
         Ok(v) if v.is_object() => v,
         _ => {
             // 损坏：另存副本并告警，该表按空表继续（不影响其它表）
             let bak = format!("{}.corrupt-{}", path.display(), util::now_i());
             let _ = fs::rename(&path, &bak);
-            eprintln!("[store] {}.json 解析失败，已另存原文件，该表重置为空", group);
+            eprintln!(
+                "[store] {}.json 解析失败，已另存原文件，该表重置为空",
+                group
+            );
             Value::Object(Obj::new())
         }
     }
@@ -460,7 +481,8 @@ impl Store {
             let _ = fs::write(&guard, "Require all denied\n");
         }
         let _ = fs::create_dir_all(db_dir());
-        recover_reward_journal().unwrap_or_else(|e| panic!("奖励事务恢复失败，请修复存储后重启: {e}"));
+        recover_reward_journal()
+            .unwrap_or_else(|e| panic!("奖励事务恢复失败，请修复存储后重启: {e}"));
         let s = Store {
             inner: Mutex::new(Inner {
                 memo: None,
@@ -482,21 +504,29 @@ impl Store {
         };
         let mut db = self.load();
         {
-            let cfg = db.as_object_mut().map(|o| o.entry("config").or_insert(Value::Object(Obj::new())));
+            let cfg = db
+                .as_object_mut()
+                .map(|o| o.entry("config").or_insert(Value::Object(Obj::new())));
             let Some(cfg) = cfg else { return };
             let stored = util::str_or(cfg.get("admin_password_hash"), "");
             if verify_password(&env_pw, &stored) {
                 return;
             }
             if let Some(o) = cfg.as_object_mut() {
-                o.insert("admin_password_hash".into(), Value::from(hash_password(&env_pw)));
+                o.insert(
+                    "admin_password_hash".into(),
+                    Value::from(hash_password(&env_pw)),
+                );
                 o.insert("session_secret".into(), Value::from(util::rand_hex(24)));
             }
         }
         self.update(|d| {
             if let Some(o) = d.as_object_mut() {
                 if let Some(c) = o.get_mut("config") {
-                    *c = db.get("config").cloned().unwrap_or(Value::Object(Obj::new()));
+                    *c = db
+                        .get("config")
+                        .cloned()
+                        .unwrap_or(Value::Object(Obj::new()));
                 }
             }
         });
@@ -558,7 +588,9 @@ impl Store {
                     if let Ok(v) = serde_json::from_slice::<Value>(&raw) {
                         if v.is_object() {
                             db = v;
-                            eprintln!("[store] db.json 已迁移至 db/ 分表，原文件留存为 db.json.migrated");
+                            eprintln!(
+                                "[store] db.json 已迁移至 db/ 分表，原文件留存为 db.json.migrated"
+                            );
                         }
                     }
                 }
@@ -638,7 +670,10 @@ impl Store {
     }
 
     /// 奖励事务先在副本校验，失败不修改内存。日志落盘是提交点，跨表写回可在重启时重放。
-    pub fn reward_transaction<T>(&self, f: impl FnOnce(&mut Value) -> Result<T, String>) -> Result<T, String> {
+    pub fn reward_transaction<T>(
+        &self,
+        f: impl FnOnce(&mut Value) -> Result<T, String>,
+    ) -> Result<T, String> {
         self.load();
         if group_file(REWARD_JOURNAL).exists() {
             self.flush();
@@ -705,17 +740,23 @@ impl Store {
             let refreshed = (|| -> Result<(), String> {
                 let raw = fs::read(group_file(REWARD_JOURNAL)).map_err(|e| e.to_string())?;
                 let mut journal: Obj = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
-                for (gi,(group,keys)) in GROUPS.iter().enumerate() {
-                    let obj = extract_group(&snapshot,keys);
+                for (gi, (group, keys)) in GROUPS.iter().enumerate() {
+                    let obj = extract_group(&snapshot, keys);
                     if journal.contains_key(*group) || group_hash(&obj) != inner.saved[gi] {
-                        journal.insert((*group).into(),obj);
+                        journal.insert((*group).into(), obj);
                     }
                 }
-                write_group_file(REWARD_JOURNAL,&serde_json::to_string(&journal).map_err(|e| e.to_string())?)?;
+                write_group_file(
+                    REWARD_JOURNAL,
+                    &serde_json::to_string(&journal).map_err(|e| e.to_string())?,
+                )?;
                 sync_db_dir();
                 Ok(())
             })();
-            if let Err(e) = refreshed { warn_persist(&e); return; }
+            if let Err(e) = refreshed {
+                warn_persist(&e);
+                return;
+            }
         }
         let mut all_ok = true;
         for (gi, (group, keys)) in GROUPS.iter().enumerate() {
@@ -816,15 +857,24 @@ pub fn migrate(db: &mut Value) {
         "user_rpm",
         "fund_logs",
     ] {
-        obj.entry(k)
-            .or_insert(if k == "upstreams" || k == "keys" || k == "logs" || k == "queue" || k == "sessions"
-                || k == "users" || k == "user_tokens" || k == "user_logs"
-                || k == "user_logs_paid" || k == "user_logs_free"
-                || k == "fund_logs" {
+        obj.entry(k).or_insert(
+            if k == "upstreams"
+                || k == "keys"
+                || k == "logs"
+                || k == "queue"
+                || k == "sessions"
+                || k == "users"
+                || k == "user_tokens"
+                || k == "user_logs"
+                || k == "user_logs_paid"
+                || k == "user_logs_free"
+                || k == "fund_logs"
+            {
                 Value::Array(vec![])
             } else {
                 Value::Object(Obj::new())
-            });
+            },
+        );
     }
     let cfg = obj
         .entry("config")
@@ -848,6 +898,7 @@ pub fn migrate(db: &mut Value) {
         ("user_tokens", "arr"),
         ("user_logs", "arr"),
         ("email_codes", "obj"),
+        ("password_codes", "obj"),
         ("pw_resets", "arr"),
         ("user_logs_paid", "arr"),
         ("user_logs_free", "arr"),
@@ -905,7 +956,10 @@ pub fn migrate(db: &mut Value) {
             env_pw
         };
         if let Some(co) = cfg.as_object_mut() {
-            co.insert("admin_password_hash".into(), Value::from(hash_password(&pw)));
+            co.insert(
+                "admin_password_hash".into(),
+                Value::from(hash_password(&pw)),
+            );
         }
         let username = util::str_or(cfg.get("admin_username"), "admin");
         println!(
@@ -950,7 +1004,8 @@ pub fn migrate(db: &mut Value) {
         }
     }
     if struct_tokens.is_empty() {
-        struct_tokens.push(serde_json::json!({"t": format!("sk-gw-{}", util::rand_hex(12)), "m": []}));
+        struct_tokens
+            .push(serde_json::json!({"t": format!("sk-gw-{}", util::rand_hex(12)), "m": []}));
     }
     if let Some(co) = cfg.as_object_mut() {
         co.insert("gateway_tokens".into(), Value::Array(struct_tokens));
@@ -1001,34 +1056,86 @@ pub fn store() -> &'static Store {
 
 #[cfg(test)]
 pub(crate) fn reward_recovery_regressions() {
-    let s=store();
-    let before=s.load();s.flush();
-    let failed:Result<(),String>=s.reward_transaction(|db| {db["users"]=serde_json::json!([]);Err("reject".into())});
-    assert!(failed.is_err());assert_eq!(s.load(),before);
-    let tmp=PathBuf::from(format!("{}.{}.tmp",group_file(REWARD_JOURNAL).display(),std::process::id()));
+    let s = store();
+    let before = s.load();
+    s.flush();
+    let failed: Result<(), String> = s.reward_transaction(|db| {
+        db["users"] = serde_json::json!([]);
+        Err("reject".into())
+    });
+    assert!(failed.is_err());
+    assert_eq!(s.load(), before);
+    let tmp = PathBuf::from(format!(
+        "{}.{}.tmp",
+        group_file(REWARD_JOURNAL).display(),
+        std::process::id()
+    ));
     fs::create_dir(&tmp).unwrap();
-    let failed=s.reward_transaction(|db| {db["users"]=serde_json::json!([]);Ok(())});
-    assert!(failed.is_err());assert_eq!(s.load(),before);fs::remove_dir(tmp).unwrap();
+    let failed = s.reward_transaction(|db| {
+        db["users"] = serde_json::json!([]);
+        Ok(())
+    });
+    assert!(failed.is_err());
+    assert_eq!(s.load(), before);
+    fs::remove_dir(tmp).unwrap();
     // Simulate interruption between users.json and mail.json writeback.
-    let mail_file=group_file("mail");let saved=mail_file.with_extension("test-backup");
-    fs::rename(&mail_file,&saved).unwrap();fs::create_dir(&mail_file).unwrap();
-    s.reward_transaction(|db| {db["users"]=serde_json::json!([{"id":"recovery","grant":1}]);db["pw_resets"]=serde_json::json!([{"id":"recovered"}]);Ok(())}).unwrap();
+    let mail_file = group_file("mail");
+    let saved = mail_file.with_extension("test-backup");
+    fs::rename(&mail_file, &saved).unwrap();
+    fs::create_dir(&mail_file).unwrap();
+    s.reward_transaction(|db| {
+        db["users"] = serde_json::json!([{"id":"recovery","grant":1}]);
+        db["pw_resets"] = serde_json::json!([{"id":"recovered"}]);
+        Ok(())
+    })
+    .unwrap();
     assert!(group_file(REWARD_JOURNAL).is_file());
-    s.update(|db|db["users"][0]["grant"]=serde_json::json!(2));s.flush();
-    let journal:Value=serde_json::from_slice(&fs::read(group_file(REWARD_JOURNAL)).unwrap()).unwrap();
-    assert_eq!(journal["users"]["users"][0]["grant"],2,"pending journal must include newer ordinary updates");
-    fs::remove_dir(&mail_file).unwrap();fs::rename(&saved,&mail_file).unwrap();
-    s.discard_memory();recover_reward_journal().unwrap();
-    let recovered=s.load();assert_eq!(recovered["users"][0]["grant"],2);assert_eq!(recovered["pw_resets"][0]["id"],"recovered");
-    assert!(!group_file(REWARD_JOURNAL).exists());
-    let legacy_journal=serde_json::json!({"users":extract_group(&recovered,&["users","user_tokens","user_logs","user_logs_paid","user_logs_free","user_rpm","fund_logs"]),"wheels":{"prize_keys":[]},"promo":{"invite_events":[]}});
-    write_group_file(REWARD_JOURNAL,&serde_json::to_string(&legacy_journal).unwrap()).unwrap();
+    s.update(|db| db["users"][0]["grant"] = serde_json::json!(2));
+    s.flush();
+    let journal: Value =
+        serde_json::from_slice(&fs::read(group_file(REWARD_JOURNAL)).unwrap()).unwrap();
+    assert_eq!(
+        journal["users"]["users"][0]["grant"], 2,
+        "pending journal must include newer ordinary updates"
+    );
+    fs::remove_dir(&mail_file).unwrap();
+    fs::rename(&saved, &mail_file).unwrap();
+    s.discard_memory();
     recover_reward_journal().unwrap();
-    assert!(group_file("wheels").is_file());assert!(!group_file(REWARD_JOURNAL).exists());
-    write_group_file(REWARD_JOURNAL,"{bad").unwrap();
-    assert!(recover_reward_journal().is_err());assert_eq!(fs::read(group_file("users")).unwrap(),serde_json::to_vec(&extract_group(&recovered,&["users","user_tokens","user_logs","user_logs_paid","user_logs_free","user_rpm","fund_logs"])).unwrap());
+    let recovered = s.load();
+    assert_eq!(recovered["users"][0]["grant"], 2);
+    assert_eq!(recovered["pw_resets"][0]["id"], "recovered");
+    assert!(!group_file(REWARD_JOURNAL).exists());
+    let legacy_journal = serde_json::json!({"users":extract_group(&recovered,&["users","user_tokens","user_logs","user_logs_paid","user_logs_free","user_rpm","fund_logs"]),"wheels":{"prize_keys":[]},"promo":{"invite_events":[]}});
+    write_group_file(
+        REWARD_JOURNAL,
+        &serde_json::to_string(&legacy_journal).unwrap(),
+    )
+    .unwrap();
+    recover_reward_journal().unwrap();
+    assert!(group_file("wheels").is_file());
+    assert!(!group_file(REWARD_JOURNAL).exists());
+    write_group_file(REWARD_JOURNAL, "{bad").unwrap();
+    assert!(recover_reward_journal().is_err());
+    assert_eq!(
+        fs::read(group_file("users")).unwrap(),
+        serde_json::to_vec(&extract_group(
+            &recovered,
+            &[
+                "users",
+                "user_tokens",
+                "user_logs",
+                "user_logs_paid",
+                "user_logs_free",
+                "user_rpm",
+                "fund_logs"
+            ]
+        ))
+        .unwrap()
+    );
     fs::remove_file(group_file(REWARD_JOURNAL)).unwrap();
-    s.update(|db|*db=before);s.flush();
+    s.update(|db| *db = before);
+    s.flush();
 }
 
 #[cfg(test)]
@@ -1048,7 +1155,10 @@ mod session_tests {
         let now = util::now_i();
         let fresh = session_cookie_at(&cfg, now);
         assert!(session_valid(&cfg, &fresh));
-        assert!(!session_valid(&cfg, &session_cookie_at(&cfg, now - ADMIN_SESSION_TTL - 1)));
+        assert!(!session_valid(
+            &cfg,
+            &session_cookie_at(&cfg, now - ADMIN_SESSION_TTL - 1)
+        ));
         assert!(!session_valid(&cfg, &session_cookie_at(&cfg, now + 301)));
         assert!(!session_valid(&cfg, "v1.1.deadbeef"));
         assert!(!session_valid(&cfg, "legacy-static-cookie"));

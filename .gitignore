@@ -12,3 +12,8 @@ tests-blackbox/
 
 mlp-openai/
 capy2api/
+
+# 本地构建/实验目录
+/clash-core/target/
+/fai-sdk/
+/plugins/

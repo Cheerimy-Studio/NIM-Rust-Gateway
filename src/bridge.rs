@@ -965,8 +965,7 @@ impl NativeStream {
                         };
                         self.emit(self.chunk(json!({"tool_calls":[{"index":i,"id":nonempty(b,"id")?,"type":"function","function":{"name":nonempty(b,"name")?,"arguments":args}}]}),None),out)?;
                     }
-                    _ => {}
-                    // 未知内容块（document 等）：chat 协议无承载形式，跳过不中断
+                    _ => {} // 未知内容块（document 等）：chat 协议无承载形式，跳过不中断
                 }
             }
             "content_block_delta" => {
@@ -1313,7 +1312,15 @@ pub(crate) mod tests {
         });
         let (wire, plan) = Plan::prepare("chat/completions", "messages", &chat).unwrap();
         assert_eq!(plan.upstream, Protocol::Messages);
-        for absent in ["reasoning_effort","seed","presence_penalty","frequency_penalty","logit_bias","response_format","stop"] {
+        for absent in [
+            "reasoning_effort",
+            "seed",
+            "presence_penalty",
+            "frequency_penalty",
+            "logit_bias",
+            "response_format",
+            "stop",
+        ] {
             assert!(wire.get(absent).is_none(), "{} should be dropped", absent);
         }
         assert_eq!(wire["temperature"], json!(0.7));
@@ -1321,14 +1328,26 @@ pub(crate) mod tests {
         assert_eq!(wire["top_k"], json!(5));
         let (wire, plan) = Plan::prepare("chat/completions", "responses", &chat).unwrap();
         assert_eq!(plan.upstream, Protocol::Responses);
-        for absent in ["stop","seed","top_k","presence_penalty","frequency_penalty","logit_bias"] {
+        for absent in [
+            "stop",
+            "seed",
+            "top_k",
+            "presence_penalty",
+            "frequency_penalty",
+            "logit_bias",
+        ] {
             assert!(wire.get(absent).is_none(), "{} should be dropped", absent);
         }
         // reasoning_effort 对 Responses 有原生承载（reasoning.effort），应保留
-        let (wire, _) = Plan::prepare("chat/completions", "responses", &json!({
-            "model":"m","messages":[{"role":"user","content":"hi"}],
-            "reasoning_effort":"high"
-        })).unwrap();
+        let (wire, _) = Plan::prepare(
+            "chat/completions",
+            "responses",
+            &json!({
+                "model":"m","messages":[{"role":"user","content":"hi"}],
+                "reasoning_effort":"high"
+            }),
+        )
+        .unwrap();
         assert_eq!(wire["reasoning"]["effort"], "high");
     }
 

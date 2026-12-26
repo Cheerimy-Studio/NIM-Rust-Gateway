@@ -126,9 +126,15 @@ def main():
                     page.goto(base + "/webclaw")
                     page.wait_for_function("() => document.querySelector('#wc-model')?.options.length > 0")
                     page.select_option("#wc-model", "mini/kimi-k3")
-                    page.check("#wc-agent")
+                    page.click("#wc-access-btn")
+                    page.click('#wc-access-pop .access-opt[data-mode="1"]')
+                    assert page.locator("#wc-access-label").inner_text() == "自主模式"
                     page.fill("#wc-input", "创建一个 notes.md，然后读回内容")
                     page.click("#wc-send")
+                    # 项目首次调用工具会先弹出指引，确认后才继续执行
+                    page.wait_for_selector(".dialog .btn-primary", timeout=30000)
+                    assert "Agent 工具指引" in page.locator(".dialog").inner_text()
+                    page.click(".dialog .btn-primary")
                     page.wait_for_selector(".tool-card", timeout=30000)
                     page.wait_for_function("() => document.querySelectorAll('.tool-card').length >= 2", timeout=30000)
                     page.wait_for_function("() => document.querySelector('#wc-chat')?.innerText.includes('已完成')", timeout=30000)

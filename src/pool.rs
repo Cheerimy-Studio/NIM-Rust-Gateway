@@ -1,8 +1,8 @@
 //! 账号池（core/pool.py 的移植）：CSV 解析导入、多维限速调度、分级冷却、熔断、最近记录。
 
 use crate::store::{store, Obj, Value};
-use crate::util;
 use crate::upstreams;
+use crate::util;
 use md5::{Digest, Md5};
 use serde_json::json;
 use std::collections::HashMap;
@@ -13,10 +13,10 @@ use std::sync::Mutex;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ScoringWeights {
-    pub cost: f64,          // 0.0-1.0：成本权重
-    pub speed: f64,         // 0.0-1.0：速度权重（tokens/sec）
-    pub availability: f64,  // 0.0-1.0：可用性权重（成功率）
-    pub priority: f64,      // 0.0-1.0：优先级权重（人工配置）
+    pub cost: f64,         // 0.0-1.0：成本权重
+    pub speed: f64,        // 0.0-1.0：速度权重（tokens/sec）
+    pub availability: f64, // 0.0-1.0：可用性权重（成功率）
+    pub priority: f64,     // 0.0-1.0：优先级权重（人工配置）
 }
 
 impl ScoringWeights {
@@ -126,9 +126,14 @@ pub fn classify(http_status: i64, errno: i64, error: &str) -> &'static str {
     if low.contains("pooltimeout") || low.contains("连接池耗尽") {
         return "pool_exhausted";
     }
-    if ["no available channel", "no channel available", "无可用渠道", "channel_exhausted"]
-        .iter()
-        .any(|k| low.contains(k))
+    if [
+        "no available channel",
+        "no channel available",
+        "无可用渠道",
+        "channel_exhausted",
+    ]
+    .iter()
+    .any(|k| low.contains(k))
     {
         return "channel";
     }
@@ -164,9 +169,15 @@ pub fn classify(http_status: i64, errno: i64, error: &str) -> &'static str {
     // 处理。误判成 auth 的话，一波 403 挑战页就能把全池账号刷成 invalid_key ——
     // 这是「服务器网络波动把所有号封禁」的主要放大器
     if (http_status == 401 || http_status == 403)
-        && ["<html", "<!doctype", "just a moment", "attention required", "cf-error"]
-            .iter()
-            .any(|k| low.contains(k))
+        && [
+            "<html",
+            "<!doctype",
+            "just a moment",
+            "attention required",
+            "cf-error",
+        ]
+        .iter()
+        .any(|k| low.contains(k))
     {
         return "conn";
     }
@@ -257,7 +268,8 @@ fn parse_rows(text: &str, loose: bool) -> (Vec<Value>, i64) {
         let account = if loose {
             parse_line_loose(line)
         } else {
-            let mut cells: Vec<String> = csv_row(line).iter().map(|c| c.trim().to_string()).collect();
+            let mut cells: Vec<String> =
+                csv_row(line).iter().map(|c| c.trim().to_string()).collect();
             while cells.last().map(|c| c.is_empty()).unwrap_or(false) {
                 cells.pop();
             }
@@ -325,7 +337,10 @@ fn parse_line_loose(line: &str) -> Option<Value> {
     }
     let mut password = String::new();
     for c in &cells {
-        if c.is_empty() || *c == api_key || (!email.is_empty() && c.to_lowercase() == email.to_lowercase()) {
+        if c.is_empty()
+            || *c == api_key
+            || (!email.is_empty() && c.to_lowercase() == email.to_lowercase())
+        {
             continue;
         }
         password = c.clone();
@@ -507,12 +522,7 @@ pub fn import_accounts(text: &str, upstream_id: &str, loose_text: &str) -> Value
                     continue;
                 }
             }
-            let nk = new_key(
-                &util::str_or(a.get("email"), ""),
-                &pw,
-                &apikey,
-                upstream_id,
-            );
+            let nk = new_key(&util::str_or(a.get("email"), ""), &pw, &apikey, upstream_id);
             arr.push(nk);
             by_email.insert((upstream_id.to_string(), ek), arr.len() - 1);
             by_key.insert((upstream_id.to_string(), apikey), arr.len() - 1);
@@ -613,7 +623,9 @@ pub fn mark_model_missing(db: &mut Value, uid: &str, model: &str) {
         return;
     }
     let now = util::now_f();
-    let Some(obj) = db.as_object_mut() else { return };
+    let Some(obj) = db.as_object_mut() else {
+        return;
+    };
     let store_val = obj
         .entry("model_missing")
         .or_insert_with(|| Value::Object(Obj::new()));
@@ -637,13 +649,13 @@ pub fn mark_model_missing(db: &mut Value, uid: &str, model: &str) {
     for k in expired {
         em.remove(&k);
     }
-    let total: usize = sm.values().filter_map(|v| v.as_object()).map(|o| o.len()).sum();
+    let total: usize = sm
+        .values()
+        .filter_map(|v| v.as_object())
+        .map(|o| o.len())
+        .sum();
     if total > MODEL_MISSING_MAX {
-        let drop_keys: Vec<String> = sm
-            .keys()
-            .filter(|k| k.as_str() != uid)
-            .cloned()
-            .collect();
+        let drop_keys: Vec<String> = sm.keys().filter(|k| k.as_str() != uid).cloned().collect();
         for k in drop_keys {
             sm.remove(&k);
         }
@@ -654,7 +666,10 @@ pub fn mark_model_missing(db: &mut Value, uid: &str, model: &str) {
 pub fn capable_channels(db: &Value, model: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let cfg = db.get("config").cloned().unwrap_or(Value::Null);
-    let global_hide = cfg.get("hide_mapped_names").map(util::truthy).unwrap_or(true);
+    let global_hide = cfg
+        .get("hide_mapped_names")
+        .map(util::truthy)
+        .unwrap_or(true);
     let transparent = upstreams::transparent_upstream(&cfg);
     let ups: HashMap<String, &Value> = db
         .get("upstreams")
@@ -808,7 +823,10 @@ pub fn resolve_channel_with_weights(db: &Value, model: &str, weights: &ScoringWe
         // 2. 成本评分：0-1，越低越好（反转）
         let mut cost_score = 0.5; // 没有价格信息时使用中性分
         if let Some((_, prices)) = upstream_data.get(pid) {
-            if let Some(price) = prices.get(&model.to_lowercase()).or_else(|| prices.values().next()) {
+            if let Some(price) = prices
+                .get(&model.to_lowercase())
+                .or_else(|| prices.values().next())
+            {
                 // 免费渠道优先级最高；付费渠道按单位成本从低到高归一化。
                 cost_score = if *price <= 0.0 {
                     1.0
@@ -928,7 +946,9 @@ const R_HOUR: usize = 13;
 const R_FIVE_HOUR: usize = 14;
 
 fn five_hour_count(k: &Value, now: i64) -> i64 {
-    let Some(map) = k.get("hour_requests").and_then(Value::as_object) else { return 0 };
+    let Some(map) = k.get("hour_requests").and_then(Value::as_object) else {
+        return 0;
+    };
     (0..5)
         .filter_map(|i| {
             map.get(&util::utc_hour(now - i * 3600))
@@ -971,8 +991,18 @@ fn reason_text(r: &[i64; 15], total: i64) -> String {
     format!("{} / 共 {}", joined, total)
 }
 
-pub fn acquire_fn(db: &mut Value, out: &mut AcquireOut, est_tokens: i64, model: &str, endpoint: &str, allow_internal: bool) {
-    let cfg = db.get("config").cloned().unwrap_or(Value::Object(Obj::new()));
+pub fn acquire_fn(
+    db: &mut Value,
+    out: &mut AcquireOut,
+    est_tokens: i64,
+    model: &str,
+    endpoint: &str,
+    allow_internal: bool,
+) {
+    let cfg = db
+        .get("config")
+        .cloned()
+        .unwrap_or(Value::Object(Obj::new()));
     let now_f = util::now_f();
     let now = now_f as i64;
     let minute = util::utc_minute(now);
@@ -1030,7 +1060,10 @@ pub fn acquire_fn(db: &mut Value, out: &mut AcquireOut, est_tokens: i64, model: 
     }
 
     // 渠道覆盖设置按渠道预计算一次
-    let global_hide = cfg.get("hide_mapped_names").map(util::truthy).unwrap_or(true);
+    let global_hide = cfg
+        .get("hide_mapped_names")
+        .map(util::truthy)
+        .unwrap_or(true);
     let chan_eff = |up: Option<&Value>, field: &str, default: i64| -> i64 {
         let v = match up {
             Some(u) => util::int_or(u.get(field), 0),
@@ -1044,10 +1077,38 @@ pub fn acquire_fn(db: &mut Value, out: &mut AcquireOut, est_tokens: i64, model: 
             default
         }
     };
-    let mut cfg_cache: HashMap<String, (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, Vec<Value>)> =
-        HashMap::new();
+    let mut cfg_cache: HashMap<
+        String,
+        (
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            Vec<Value>,
+        ),
+    > = HashMap::new();
     let chan_cfg = |up: Option<&Value>| -> (
-        i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, Vec<Value>,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        Vec<Value>,
     ) {
         (
             chan_eff(up, "rpm", cfg_rpm),
@@ -1077,7 +1138,11 @@ pub fn acquire_fn(db: &mut Value, out: &mut AcquireOut, est_tokens: i64, model: 
     let mut total: i64 = 0;
     let mut model_ok: i64 = 0;
 
-    let keys_len = db.get("keys").and_then(|x| x.as_array()).map(|a| a.len()).unwrap_or(0);
+    let keys_len = db
+        .get("keys")
+        .and_then(|x| x.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
     for ki in 0..keys_len {
         let mut k = db.get("keys").and_then(|x| x.as_array()).unwrap()[ki].clone();
         if !k.get("enabled").map(util::truthy).unwrap_or(false) {
@@ -1092,15 +1157,28 @@ pub fn acquire_fn(db: &mut Value, out: &mut AcquireOut, est_tokens: i64, model: 
                 continue;
             }
         }
-        let (rpm, tpm, daily_cap, daily_tok, hourly, hour_cap, five_hour_cap, cooldown_ms, acct_conc, chan_conc, pool_rpm_cap, pool_daily_cap, chan_models) =
-            match cfg_cache.get(&uid) {
-                Some(t) => t.clone(),
-                None => {
-                    let t = chan_cfg(up);
-                    cfg_cache.insert(uid.clone(), t.clone());
-                    t
-                }
-            };
+        let (
+            rpm,
+            tpm,
+            daily_cap,
+            daily_tok,
+            hourly,
+            hour_cap,
+            five_hour_cap,
+            cooldown_ms,
+            acct_conc,
+            chan_conc,
+            pool_rpm_cap,
+            pool_daily_cap,
+            chan_models,
+        ) = match cfg_cache.get(&uid) {
+            Some(t) => t.clone(),
+            None => {
+                let t = chan_cfg(up);
+                cfg_cache.insert(uid.clone(), t.clone());
+                t
+            }
+        };
         if !model.is_empty() && up.is_some() {
             let internal_ok = allow_internal
                 && up.is_some_and(|u| {
@@ -1116,7 +1194,9 @@ pub fn acquire_fn(db: &mut Value, out: &mut AcquireOut, est_tokens: i64, model: 
             }
             if !internal_ok
                 && !chan_models.is_empty()
-                && !chan_models.iter().any(|m| util::str_or(Some(m), "") == model)
+                && !chan_models
+                    .iter()
+                    .any(|m| util::str_or(Some(m), "") == model)
             {
                 reason[R_CHANNEL_MODEL] += 1;
                 continue;
@@ -1136,7 +1216,9 @@ pub fn acquire_fn(db: &mut Value, out: &mut AcquireOut, est_tokens: i64, model: 
             reason[R_COOLDOWN] += 1;
             continue;
         }
-        if cooldown_ms > 0 && (now_f - util::f64_or(k.get("last_used_at"), 0.0)) * 1000.0 < cooldown_ms as f64 {
+        if cooldown_ms > 0
+            && (now_f - util::f64_or(k.get("last_used_at"), 0.0)) * 1000.0 < cooldown_ms as f64
+        {
             reason[R_COOLDOWN] += 1;
             continue;
         }
@@ -1256,7 +1338,10 @@ pub fn acquire_fn(db: &mut Value, out: &mut AcquireOut, est_tokens: i64, model: 
             }
             pools
                 .entry(uid.clone())
-                .or_insert_with(|| Pool { w: weight, items: Vec::new() })
+                .or_insert_with(|| Pool {
+                    w: weight,
+                    items: Vec::new(),
+                })
                 .items
                 .push(ki);
         }
@@ -1295,7 +1380,10 @@ pub fn acquire_fn(db: &mut Value, out: &mut AcquireOut, est_tokens: i64, model: 
     let mut pool_ids: Vec<String> = pool_order;
     let weights = ScoringWeights::from_config(&cfg);
     let limits = upstreams::parse_model_limits(&cfg);
-    let model_meta = limits.get(&model.to_lowercase()).copied().unwrap_or_default();
+    let model_meta = limits
+        .get(&model.to_lowercase())
+        .copied()
+        .unwrap_or_default();
     let mut prices = Vec::new();
     for pid in &pool_ids {
         if let Some(up) = ups.get(pid) {
@@ -1303,20 +1391,42 @@ pub fn acquire_fn(db: &mut Value, out: &mut AcquireOut, est_tokens: i64, model: 
             prices.push((pid.clone(), price));
         }
     }
-    let paid: Vec<f64> = prices.iter().map(|(_, p)| *p).filter(|p| *p > 0.0).collect();
+    let paid: Vec<f64> = prices
+        .iter()
+        .map(|(_, p)| *p)
+        .filter(|p| *p > 0.0)
+        .collect();
     let min_price = paid.iter().copied().fold(f64::INFINITY, f64::min);
     let max_price = paid.iter().copied().fold(0.0, f64::max);
     let price_span = (max_price - min_price).max(f64::EPSILON);
-    let max_weight = pool_ids.iter().map(|pid| pools.get(pid).map(|p| p.w).unwrap_or(1)).max().unwrap_or(1) as f64;
+    let max_weight = pool_ids
+        .iter()
+        .map(|pid| pools.get(pid).map(|p| p.w).unwrap_or(1))
+        .max()
+        .unwrap_or(1) as f64;
     let mut scores: HashMap<String, f64> = HashMap::new();
     for pid in &pool_ids {
-        let rec_m = recent.get(&model_key(pid, model)).and_then(|x| x.as_array()).cloned().unwrap_or_default();
-        let rec = if rec_m.len() >= MODEL_RECENT_MIN { rec_m } else {
-            recent.get(pid).and_then(|x| x.as_array()).cloned().unwrap_or_default()
+        let rec_m = recent
+            .get(&model_key(pid, model))
+            .and_then(|x| x.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let rec = if rec_m.len() >= MODEL_RECENT_MIN {
+            rec_m
+        } else {
+            recent
+                .get(pid)
+                .and_then(|x| x.as_array())
+                .cloned()
+                .unwrap_or_default()
         };
         let ok_n = rec.iter().filter(|v| v.as_i64().unwrap_or(0) != 0).count();
         let availability = (ok_n as f64 + 5.0) / (rec.len() as f64 + 10.0);
-        let price = prices.iter().find(|(id, _)| id == pid).map(|(_, p)| *p).unwrap_or(0.0);
+        let price = prices
+            .iter()
+            .find(|(id, _)| id == pid)
+            .map(|(_, p)| *p)
+            .unwrap_or(0.0);
         let cost = if price <= 0.0 {
             1.0
         } else if min_price.is_finite() {
@@ -1325,7 +1435,8 @@ pub fn acquire_fn(db: &mut Value, out: &mut AcquireOut, est_tokens: i64, model: 
             0.5
         };
         let metric_key = format!("{}\u{0}{}", pid, model);
-        let speed = channel_metrics.get(&metric_key)
+        let speed = channel_metrics
+            .get(&metric_key)
             .and_then(|m| {
                 let out = util::int_or(m.get("out"), 0);
                 let ms = util::int_or(m.get("ms"), 0);
@@ -1334,20 +1445,46 @@ pub fn acquire_fn(db: &mut Value, out: &mut AcquireOut, est_tokens: i64, model: 
             .or_else(|| (model_meta.tps > 0).then_some(model_meta.tps as f64))
             .unwrap_or(0.0);
         let speed = if speed > 0.0 {
-            let max_speed = pool_ids.iter().filter_map(|id| channel_metrics.get(&format!("{}\u{0}{}", id, model)).and_then(|m| {
-                let out = util::int_or(m.get("out"), 0);
-                let ms = util::int_or(m.get("ms"), 0);
-                (out > 0 && ms > 0).then_some(out as f64 * 1000.0 / ms as f64)
-            })).fold(model_meta.tps.max(1) as f64, f64::max);
+            let max_speed = pool_ids
+                .iter()
+                .filter_map(|id| {
+                    channel_metrics
+                        .get(&format!("{}\u{0}{}", id, model))
+                        .and_then(|m| {
+                            let out = util::int_or(m.get("out"), 0);
+                            let ms = util::int_or(m.get("ms"), 0);
+                            (out > 0 && ms > 0).then_some(out as f64 * 1000.0 / ms as f64)
+                        })
+                })
+                .fold(model_meta.tps.max(1) as f64, f64::max);
             (speed / max_speed).clamp(0.0, 1.0)
-        } else { 0.5 };
-        let priority = (pools.get(pid).map(|p| p.w).unwrap_or(1) as f64 / max_weight).clamp(0.0, 1.0);
-        scores.insert(pid.clone(), weights.availability * availability + weights.cost * cost + weights.speed * speed + weights.priority * priority);
+        } else {
+            0.5
+        };
+        let priority =
+            (pools.get(pid).map(|p| p.w).unwrap_or(1) as f64 / max_weight).clamp(0.0, 1.0);
+        scores.insert(
+            pid.clone(),
+            weights.availability * availability
+                + weights.cost * cost
+                + weights.speed * speed
+                + weights.priority * priority,
+        );
     }
     pool_ids.sort_by(|a, b| {
-        scores.get(b).copied().unwrap_or(0.0).partial_cmp(&scores.get(a).copied().unwrap_or(0.0))
+        scores
+            .get(b)
+            .copied()
+            .unwrap_or(0.0)
+            .partial_cmp(&scores.get(a).copied().unwrap_or(0.0))
             .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| pools.get(b).map(|p| p.w).unwrap_or(1).cmp(&pools.get(a).map(|p| p.w).unwrap_or(1)))
+            .then_with(|| {
+                pools
+                    .get(b)
+                    .map(|p| p.w)
+                    .unwrap_or(1)
+                    .cmp(&pools.get(a).map(|p| p.w).unwrap_or(1))
+            })
     });
     let chosen = pool_ids[0].clone();
     let mut items = pools.get(&chosen).unwrap().items.clone();
@@ -1413,11 +1550,7 @@ pub fn acquire_fn(db: &mut Value, out: &mut AcquireOut, est_tokens: i64, model: 
                     (minute.parse::<i64>().unwrap_or(0) - 1).to_string(),
                     minute.clone(),
                 ];
-                let drop: Vec<String> = pm
-                    .keys()
-                    .filter(|m| !keep.contains(m))
-                    .cloned()
-                    .collect();
+                let drop: Vec<String> = pm.keys().filter(|m| !keep.contains(m)).cloned().collect();
                 for m in drop {
                     pm.remove(&m);
                 }
@@ -1469,7 +1602,19 @@ pub fn release(
     retry_after_secs: i64,
 ) {
     dec_inflight(key_id);
-    store().update(|db| release_fn(db, key_id, success, http_status, error, usage, log, errno, retry_after_secs));
+    store().update(|db| {
+        release_fn(
+            db,
+            key_id,
+            success,
+            http_status,
+            error,
+            usage,
+            log,
+            errno,
+            retry_after_secs,
+        )
+    });
 }
 
 pub async fn arelease(
@@ -1484,7 +1629,19 @@ pub async fn arelease(
 ) {
     dec_inflight(&key_id);
     let db_res = tokio::task::spawn_blocking(move || {
-        store().update(|db| release_fn(db, &key_id, success, http_status, &error, usage.as_ref(), log.as_ref(), errno, retry_after_secs));
+        store().update(|db| {
+            release_fn(
+                db,
+                &key_id,
+                success,
+                http_status,
+                &error,
+                usage.as_ref(),
+                log.as_ref(),
+                errno,
+                retry_after_secs,
+            )
+        });
     });
     let _ = db_res.await;
 }
@@ -1512,7 +1669,10 @@ fn release_fn(
     retry_after_secs: i64,
 ) {
     let now = util::now_i();
-    let cfg = db.get("config").cloned().unwrap_or(Value::Object(Obj::new()));
+    let cfg = db
+        .get("config")
+        .cloned()
+        .unwrap_or(Value::Object(Obj::new()));
     let minute = util::utc_minute(now);
     let hour = util::utc_hour(now);
     let day = util::local_day(now);
@@ -1520,9 +1680,19 @@ fn release_fn(
     let cfg_int_ = |name: &str, default: i64| util::cfg_int(&cfg, name, default);
 
     if !key_id.is_empty() {
-        let keys_len = db.get("keys").and_then(|x| x.as_array()).map(|a| a.len()).unwrap_or(0);
+        let keys_len = db
+            .get("keys")
+            .and_then(|x| x.as_array())
+            .map(|a| a.len())
+            .unwrap_or(0);
         for ki in 0..keys_len {
-            let k = db.get_mut("keys").and_then(|x| x.as_array_mut()).unwrap().get_mut(ki).unwrap().clone();
+            let k = db
+                .get_mut("keys")
+                .and_then(|x| x.as_array_mut())
+                .unwrap()
+                .get_mut(ki)
+                .unwrap()
+                .clone();
             if util::str_or(k.get("id"), "") != key_id {
                 continue;
             }
@@ -1610,12 +1780,22 @@ fn release_fn(
                             o.insert("hard_fail_count".into(), Value::from(h));
                             hfail = h;
                         }
-                        let reason = if cls == "payment" { "no_credit" } else { "invalid_key" };
-                        let limit = eff("hard_fail_disable_count", cfg_int_("hard_fail_disable_count", 3));
+                        let reason = if cls == "payment" {
+                            "no_credit"
+                        } else {
+                            "invalid_key"
+                        };
+                        let limit = eff(
+                            "hard_fail_disable_count",
+                            cfg_int_("hard_fail_disable_count", 3),
+                        );
                         if limit > 0 && hfail >= limit {
                             apply_ban(&mut k, now + 86400, reason);
                         } else {
-                            let ban_s = eff("hard_fail_ban_seconds", cfg_int_("hard_fail_ban_seconds", 600));
+                            let ban_s = eff(
+                                "hard_fail_ban_seconds",
+                                cfg_int_("hard_fail_ban_seconds", 600),
+                            );
                             if ban_s > 0 {
                                 apply_ban(&mut k, now + ban_s, reason);
                             }
@@ -1649,7 +1829,10 @@ fn release_fn(
                             if cool > 0 {
                                 let cur = util::int_or(k.get("cooldown_until"), 0);
                                 if let Some(o) = k.as_object_mut() {
-                                    o.insert("cooldown_until".into(), Value::from(cur.max(now + cool)));
+                                    o.insert(
+                                        "cooldown_until".into(),
+                                        Value::from(cur.max(now + cool)),
+                                    );
                                 }
                             }
                         }
@@ -1666,22 +1849,29 @@ fn release_fn(
             let tin = usage
                 .and_then(|u| u.get("prompt_tokens"))
                 .and_then(util::py_int)
-                .unwrap_or(0).max(0);
+                .unwrap_or(0)
+                .max(0);
             let tout = usage
                 .and_then(|u| u.get("completion_tokens"))
                 .and_then(util::py_int)
-                .unwrap_or(0).max(0);
+                .unwrap_or(0)
+                .max(0);
             {
                 let o = k.as_object_mut().unwrap();
                 let pt = util::int_or(o.get("prompt_tokens"), 0);
                 let ct = util::int_or(o.get("completion_tokens"), 0);
                 o.insert("prompt_tokens".into(), Value::from(pt.saturating_add(tin)));
-                o.insert("completion_tokens".into(), Value::from(ct.saturating_add(tout)));
+                o.insert(
+                    "completion_tokens".into(),
+                    Value::from(ct.saturating_add(tout)),
+                );
             }
             // daily
             {
                 let o = k.as_object_mut().unwrap();
-                let daily = o.entry("daily").or_insert_with(|| Value::Object(Obj::new()));
+                let daily = o
+                    .entry("daily")
+                    .or_insert_with(|| Value::Object(Obj::new()));
                 if !daily.is_object() {
                     *daily = Value::Object(Obj::new());
                 }
@@ -1696,7 +1886,10 @@ fn release_fn(
                 let rq = dobj.get("requests").and_then(util::py_int).unwrap_or(0);
                 let tk = dobj.get("tokens").and_then(util::py_int).unwrap_or(0);
                 dobj.insert("requests".into(), Value::from(rq + 1));
-                dobj.insert("tokens".into(), Value::from(tk.saturating_add(tin).saturating_add(tout)));
+                dobj.insert(
+                    "tokens".into(),
+                    Value::from(tk.saturating_add(tin).saturating_add(tout)),
+                );
                 if dm.len() > 3 {
                     let mut ds: Vec<String> = dm.keys().cloned().collect();
                     ds.sort();
@@ -1709,19 +1902,25 @@ fn release_fn(
             // minute_tokens
             {
                 let o = k.as_object_mut().unwrap();
-                let mt = o.entry("minute_tokens").or_insert_with(|| Value::Object(Obj::new()));
+                let mt = o
+                    .entry("minute_tokens")
+                    .or_insert_with(|| Value::Object(Obj::new()));
                 if !mt.is_object() {
                     *mt = Value::Object(Obj::new());
                 }
                 let mm = mt.as_object_mut().unwrap();
                 let cur = mm.get(&minute).and_then(util::py_int).unwrap_or(0);
-                mm.insert(minute.clone(), Value::from(cur.saturating_add(tin).saturating_add(tout)));
+                mm.insert(
+                    minute.clone(),
+                    Value::from(cur.saturating_add(tin).saturating_add(tout)),
+                );
                 if mm.len() > 2 {
                     let keep: Vec<String> = vec![
                         (minute.parse::<i64>().unwrap_or(0) - 1).to_string(),
                         minute.clone(),
                     ];
-                    let drop: Vec<String> = mm.keys().filter(|m| !keep.contains(m)).cloned().collect();
+                    let drop: Vec<String> =
+                        mm.keys().filter(|m| !keep.contains(m)).cloned().collect();
                     for m in drop {
                         mm.remove(&m);
                     }
@@ -1730,7 +1929,9 @@ fn release_fn(
             // hour_requests
             {
                 let o = k.as_object_mut().unwrap();
-                let hr = o.entry("hour_requests").or_insert_with(|| Value::Object(Obj::new()));
+                let hr = o
+                    .entry("hour_requests")
+                    .or_insert_with(|| Value::Object(Obj::new()));
                 if !hr.is_object() {
                     *hr = Value::Object(Obj::new());
                 }
@@ -1739,10 +1940,10 @@ fn release_fn(
                 hm.insert(hour.clone(), Value::from(cur + 1));
                 // 保留最近 6 个小时桶：5 小时窗口 + 当前小时
                 if hm.len() > 6 {
-                    let keep: Vec<String> = (0..6)
-                        .map(|i| util::utc_hour(now - i * 3600))
-                        .collect();
-                    let drop: Vec<String> = hm.keys().filter(|h| !keep.contains(h)).cloned().collect();
+                    let keep: Vec<String> =
+                        (0..6).map(|i| util::utc_hour(now - i * 3600)).collect();
+                    let drop: Vec<String> =
+                        hm.keys().filter(|h| !keep.contains(h)).cloned().collect();
                     for h in drop {
                         hm.remove(&h);
                     }
@@ -1773,12 +1974,16 @@ fn release_fn(
                 let flag = recent_flag(success, log);
                 {
                     let obj = db.as_object_mut().unwrap();
-                    let rec_all = obj.entry("up_recent").or_insert_with(|| Value::Object(Obj::new()));
+                    let rec_all = obj
+                        .entry("up_recent")
+                        .or_insert_with(|| Value::Object(Obj::new()));
                     if !rec_all.is_object() {
                         *rec_all = Value::Object(Obj::new());
                     }
                     let rm = rec_all.as_object_mut().unwrap();
-                    let rec = rm.entry(uid2.clone()).or_insert_with(|| Value::Array(vec![]));
+                    let rec = rm
+                        .entry(uid2.clone())
+                        .or_insert_with(|| Value::Array(vec![]));
                     if !rec.is_array() {
                         *rec = Value::Array(vec![]);
                     }
@@ -1794,7 +1999,9 @@ fn release_fn(
                 if !m_name.is_empty() && m_name != "-" {
                     let mkey = model_key(&uid2, &m_name);
                     let obj = db.as_object_mut().unwrap();
-                    let rec_all = obj.entry("up_recent").or_insert_with(|| Value::Object(Obj::new()));
+                    let rec_all = obj
+                        .entry("up_recent")
+                        .or_insert_with(|| Value::Object(Obj::new()));
                     let rm = rec_all.as_object_mut().unwrap();
                     let rec = rm.entry(mkey).or_insert_with(|| Value::Array(vec![]));
                     if !rec.is_array() {
@@ -1808,19 +2015,31 @@ fn release_fn(
             // 模型熔断：仅统计真实上游侧失败（5xx / 超时 / 连接失败 / 乱码）
             if !uid2.is_empty()
                 && !success
-                && ["5xx", "timeout", "conn", "garbled"].contains(&classify(http_status, errno, error))
+                && ["5xx", "timeout", "conn", "garbled"].contains(&classify(
+                    http_status,
+                    errno,
+                    error,
+                ))
             {
                 let model_name = util::str_or(log.and_then(|l| l.get("model")), "");
-                if !model_name.is_empty() && model_name != "-" && cfg.get("breaker_enabled").map(util::truthy).unwrap_or(true) {
+                if !model_name.is_empty()
+                    && model_name != "-"
+                    && cfg.get("breaker_enabled").map(util::truthy).unwrap_or(true)
+                {
                     let obj = db.as_object_mut().unwrap();
-                    let br_all = obj.entry("model_breaker").or_insert_with(|| Value::Object(Obj::new()));
+                    let br_all = obj
+                        .entry("model_breaker")
+                        .or_insert_with(|| Value::Object(Obj::new()));
                     if !br_all.is_object() {
                         *br_all = Value::Object(Obj::new());
                     }
                     let br = br_all
                         .as_object_mut()
                         .unwrap()
-                        .entry(capability_key(&model_name, &util::str_or(log.and_then(|l| l.get("ep")), "")))
+                        .entry(capability_key(
+                            &model_name,
+                            &util::str_or(log.and_then(|l| l.get("ep")), ""),
+                        ))
                         .or_insert_with(|| serde_json::json!({"fails": 0, "opened_until": 0}));
                     if !br.is_object() {
                         *br = serde_json::json!({"fails": 0, "opened_until": 0});
@@ -1844,14 +2063,16 @@ fn release_fn(
     // 每日统计（保留 14 天）—— 仅统计实际到达上游的请求
     if !key_id.is_empty() {
         if let Some(obj) = db.as_object_mut() {
-            let stats = obj.entry("stats").or_insert_with(|| Value::Object(Obj::new()));
+            let stats = obj
+                .entry("stats")
+                .or_insert_with(|| Value::Object(Obj::new()));
             if !stats.is_object() {
                 *stats = Value::Object(Obj::new());
             }
             let sm = stats.as_object_mut().unwrap();
-            let st = sm
-                .entry(day.clone())
-                .or_insert_with(|| serde_json::json!({"total": 0, "success": 0, "fail": 0, "models": {}}));
+            let st = sm.entry(day.clone()).or_insert_with(
+                || serde_json::json!({"total": 0, "success": 0, "fail": 0, "models": {}}),
+            );
             if !st.is_object() {
                 *st = serde_json::json!({"total": 0, "success": 0, "fail": 0, "models": {}});
             }
@@ -1871,7 +2092,9 @@ fn release_fn(
                 "",
             );
             if success && !model.is_empty() && model != "-" {
-                let models = so.entry("models").or_insert_with(|| Value::Object(Obj::new()));
+                let models = so
+                    .entry("models")
+                    .or_insert_with(|| Value::Object(Obj::new()));
                 if !models.is_object() {
                     *models = Value::Object(Obj::new());
                 }
@@ -1879,12 +2102,18 @@ fn release_fn(
                 let c = mm.get(&model).and_then(util::py_int).unwrap_or(0);
                 mm.insert(model, Value::from(c + 1));
                 if mm.len() > 50 {
-                    let mut items: Vec<(String, i64)> =
-                        mm.iter().map(|(k, v)| (k.clone(), util::int_or(Some(v), 0))).collect();
+                    let mut items: Vec<(String, i64)> = mm
+                        .iter()
+                        .map(|(k, v)| (k.clone(), util::int_or(Some(v), 0)))
+                        .collect();
                     items.sort_by(|a, b| b.1.cmp(&a.1));
                     let keep: std::collections::HashSet<String> =
                         items.into_iter().take(50).map(|x| x.0).collect();
-                    let drop: Vec<String> = mm.keys().filter(|k| !keep.contains(k.as_str())).cloned().collect();
+                    let drop: Vec<String> = mm
+                        .keys()
+                        .filter(|k| !keep.contains(k.as_str()))
+                        .cloned()
+                        .collect();
                     for k in drop {
                         mm.remove(&k);
                     }
@@ -1907,8 +2136,16 @@ fn release_fn(
         let channel_id = util::str_or(log.get("upstream_id"), "");
         if !channel_id.is_empty() && !model_name.is_empty() {
             let metric_key = format!("{}\u{0}{}", channel_id, model_name);
-            let metrics = db.as_object_mut().unwrap().entry("channel_metrics").or_insert_with(|| Value::Object(Obj::new()));
-            let entry = metrics.as_object_mut().unwrap().entry(metric_key).or_insert_with(|| json!({"ok": 0, "fail": 0, "ms": 0, "out": 0, "n": 0}));
+            let metrics = db
+                .as_object_mut()
+                .unwrap()
+                .entry("channel_metrics")
+                .or_insert_with(|| Value::Object(Obj::new()));
+            let entry = metrics
+                .as_object_mut()
+                .unwrap()
+                .entry(metric_key)
+                .or_insert_with(|| json!({"ok": 0, "fail": 0, "ms": 0, "out": 0, "n": 0}));
             if let Some(o) = entry.as_object_mut() {
                 let old_n = util::int_or(o.get("n"), 0);
                 if old_n >= 30 {
@@ -1920,14 +2157,36 @@ fn release_fn(
                 }
                 let sample_n = if old_n >= 30 { 1 } else { old_n + 1 };
                 o.insert("n".into(), Value::from(sample_n));
-                if success { o.insert("ok".into(), Value::from(util::int_or(o.get("ok"), 0) + 1)); }
-                else { o.insert("fail".into(), Value::from(util::int_or(o.get("fail"), 0) + 1)); }
-                o.insert("ms".into(), Value::from(util::int_or(o.get("ms"), 0) + util::int_or(log.get("ms"), 0)));
-                o.insert("out".into(), Value::from(util::int_or(o.get("out"), 0) + util::int_or(log.get("out_tok"), 0)));
+                if success {
+                    o.insert("ok".into(), Value::from(util::int_or(o.get("ok"), 0) + 1));
+                } else {
+                    o.insert(
+                        "fail".into(),
+                        Value::from(util::int_or(o.get("fail"), 0) + 1),
+                    );
+                }
+                o.insert(
+                    "ms".into(),
+                    Value::from(util::int_or(o.get("ms"), 0) + util::int_or(log.get("ms"), 0)),
+                );
+                o.insert(
+                    "out".into(),
+                    Value::from(
+                        util::int_or(o.get("out"), 0) + util::int_or(log.get("out_tok"), 0),
+                    ),
+                );
             }
             if metrics.as_object().map(|m| m.len()).unwrap_or(0) > 2000 {
-                let keys: Vec<String> = metrics.as_object().unwrap().keys().take(500).cloned().collect();
-                for k in keys { metrics.as_object_mut().unwrap().remove(&k); }
+                let keys: Vec<String> = metrics
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .take(500)
+                    .cloned()
+                    .collect();
+                for k in keys {
+                    metrics.as_object_mut().unwrap().remove(&k);
+                }
             }
         }
     }
@@ -1952,7 +2211,11 @@ fn release_fn(
             util::str_cut(&util::str_or(log.get("ip"), ""), 45),
             util::int_or(log.get("att"), 1),
             util::str_cut(&util::str_or(log.get("up_model"), ""), 80),
-            if log.get("stream").map(util::truthy).unwrap_or(false) { 1 } else { 0 },
+            if log.get("stream").map(util::truthy).unwrap_or(false) {
+                1
+            } else {
+                0
+            },
             util::int_or(log.get("ttfb"), 0),
             util::int_or(log.get("in_tok"), 0),
             util::int_or(log.get("out_tok"), 0),
@@ -1969,13 +2232,19 @@ fn release_fn(
     let tok_full = util::str_or(log.and_then(|l| l.get("tok_full")), "");
     if !tok_full.is_empty() {
         if let Some(cfg_mut) = db.get_mut("config").and_then(|c| c.as_object_mut()) {
-            if let Some(tokens) = cfg_mut.get_mut("gateway_tokens").and_then(|t| t.as_array_mut()) {
+            if let Some(tokens) = cfg_mut
+                .get_mut("gateway_tokens")
+                .and_then(|t| t.as_array_mut())
+            {
                 for x in tokens.iter_mut() {
                     if util::str_or(x.get("t"), "") == tok_full {
                         if let Some(o) = x.as_object_mut() {
                             o.insert(
                                 "last_ip".into(),
-                                Value::from(util::str_cut(&util::str_or(log.and_then(|l| l.get("ip")), ""), 45)),
+                                Value::from(util::str_cut(
+                                    &util::str_or(log.and_then(|l| l.get("ip")), ""),
+                                    45,
+                                )),
                             );
                             o.insert("last_at".into(), Value::from(now));
                         }
@@ -1998,12 +2267,10 @@ pub fn breaker_open(model: &str) -> Option<Value> {
     if left <= 0 {
         return None;
     }
-    Some(
-        serde_json::json!({
-            "fails": util::int_or(br.get("fails"), 0),
-            "left": left,
-        }),
-    )
+    Some(serde_json::json!({
+        "fails": util::int_or(br.get("fails"), 0),
+        "left": left,
+    }))
 }
 
 // ---------------------------------------------------------------- 管理操作
@@ -2246,12 +2513,26 @@ mod usage_tests {
     use super::*;
     #[test]
     fn extreme_upstream_usage_cannot_overflow_and_poison_the_store_lock() {
-        let key=new_key("overflow","","test","test");let id=util::str_or(key.get("id"),"");
-        let mut db=serde_json::json!({"config":{},"keys":[key]});
-        db["keys"][0]["prompt_tokens"]=Value::from(i64::MAX);
-        release_fn(&mut db,&id,true,200,"",Some(&serde_json::json!({"prompt_tokens":i64::MAX,"completion_tokens":i64::MAX})),None,0,0);
-        assert_eq!(db["keys"][0]["prompt_tokens"],i64::MAX);
-        assert_eq!(db["keys"][0]["daily"][util::local_day(util::now_i())]["tokens"],i64::MAX);
+        let key = new_key("overflow", "", "test", "test");
+        let id = util::str_or(key.get("id"), "");
+        let mut db = serde_json::json!({"config":{},"keys":[key]});
+        db["keys"][0]["prompt_tokens"] = Value::from(i64::MAX);
+        release_fn(
+            &mut db,
+            &id,
+            true,
+            200,
+            "",
+            Some(&serde_json::json!({"prompt_tokens":i64::MAX,"completion_tokens":i64::MAX})),
+            None,
+            0,
+            0,
+        );
+        assert_eq!(db["keys"][0]["prompt_tokens"], i64::MAX);
+        assert_eq!(
+            db["keys"][0]["daily"][util::local_day(util::now_i())]["tokens"],
+            i64::MAX
+        );
     }
 }
 
@@ -2260,20 +2541,63 @@ mod capability_tests {
     use super::*;
     #[test]
     fn embeddings_cannot_poison_dialogue_negative_cache_or_breakers() {
-        let key=new_key("scope","","test","scope");let id=util::str_or(key.get("id"),"");
-        let mut db=serde_json::json!({"config":{},"keys":[key]});
-        let log=serde_json::json!({"ep":"emb","model":"same-name"});
-        release_fn(&mut db,&id,false,404,"model not found",None,Some(&log),0,0);
-        assert!(!model_missing_fresh(&db,"scope","same-name"));
-        assert!(model_missing_fresh(&db,"scope",&capability_key("same-name","emb")));
-        let text_log=serde_json::json!({"ep":"cmpl","model":"same-name"});
-        release_fn(&mut db,&id,false,404,"model not found",None,Some(&text_log),0,0);
-        assert!(!model_missing_fresh(&db,"scope","same-name"));
-        assert!(model_missing_fresh(&db,"scope",&capability_key("same-name","cmpl")));
+        let key = new_key("scope", "", "test", "scope");
+        let id = util::str_or(key.get("id"), "");
+        let mut db = serde_json::json!({"config":{},"keys":[key]});
+        let log = serde_json::json!({"ep":"emb","model":"same-name"});
+        release_fn(
+            &mut db,
+            &id,
+            false,
+            404,
+            "model not found",
+            None,
+            Some(&log),
+            0,
+            0,
+        );
+        assert!(!model_missing_fresh(&db, "scope", "same-name"));
+        assert!(model_missing_fresh(
+            &db,
+            "scope",
+            &capability_key("same-name", "emb")
+        ));
+        let text_log = serde_json::json!({"ep":"cmpl","model":"same-name"});
+        release_fn(
+            &mut db,
+            &id,
+            false,
+            404,
+            "model not found",
+            None,
+            Some(&text_log),
+            0,
+            0,
+        );
+        assert!(!model_missing_fresh(&db, "scope", "same-name"));
+        assert!(model_missing_fresh(
+            &db,
+            "scope",
+            &capability_key("same-name", "cmpl")
+        ));
 
-        for _ in 0..3 {release_fn(&mut db,&id,false,502,"upstream error",None,Some(&log),0,0);}
+        for _ in 0..3 {
+            release_fn(
+                &mut db,
+                &id,
+                false,
+                502,
+                "upstream error",
+                None,
+                Some(&log),
+                0,
+                0,
+            );
+        }
         assert!(db["model_breaker"].get("same-name").is_none());
-        assert!(db["model_breaker"].get(capability_key("same-name","emb")).is_some());
+        assert!(db["model_breaker"]
+            .get(capability_key("same-name", "emb"))
+            .is_some());
     }
 }
 

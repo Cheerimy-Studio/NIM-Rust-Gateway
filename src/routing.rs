@@ -132,11 +132,10 @@ fn parse_routes(value: &Value) -> Vec<AutoRoute> {
     };
     let mut out: Vec<AutoRoute> = Vec::new();
     for item in items.iter().take(20) {
-        let Some(route) = parse_route(item) else { continue };
-        if out
-            .iter()
-            .any(|r| r.name.eq_ignore_ascii_case(&route.name))
-        {
+        let Some(route) = parse_route(item) else {
+            continue;
+        };
+        if out.iter().any(|r| r.name.eq_ignore_ascii_case(&route.name)) {
             continue;
         }
         out.push(route);
@@ -196,7 +195,10 @@ fn content_has_image(content: &Value) -> bool {
                 return true;
             }
             obj.get("image_url").map(|v| !v.is_null()).unwrap_or(false)
-                || obj.get("input_image").map(|v| !v.is_null()).unwrap_or(false)
+                || obj
+                    .get("input_image")
+                    .map(|v| !v.is_null())
+                    .unwrap_or(false)
                 || obj.get("image").map(|v| !v.is_null()).unwrap_or(false)
         }
         _ => false,
@@ -234,7 +236,13 @@ fn collect_text(value: &Value, out: &mut String) {
         }
         Value::Object(obj) => {
             for key in [
-                "messages", "content", "text", "input_text", "input", "prompt", "system",
+                "messages",
+                "content",
+                "text",
+                "input_text",
+                "input",
+                "prompt",
+                "system",
             ] {
                 if let Some(v) = obj.get(key) {
                     collect_text(v, out);
@@ -260,9 +268,7 @@ pub fn resolve(route: &AutoRoute, req: &Value) -> Option<String> {
             ImageCond::No if image => continue,
             _ => {}
         }
-        if !rule.keywords.is_empty()
-            && !rule.keywords.iter().any(|k| text.contains(k.as_str()))
-        {
+        if !rule.keywords.is_empty() && !rule.keywords.iter().any(|k| text.contains(k.as_str())) {
             continue;
         }
         if rule.target.eq_ignore_ascii_case(&route.name) {
@@ -319,7 +325,10 @@ mod tests {
         let draw = json!({"messages":[{"role":"user","content":"帮我画图"}]});
         assert_eq!(resolve(&vision, &draw).as_deref(), Some("image-model"));
         assert!(auto_route(&cfg, "disabled").is_none());
-        assert_eq!(resolve(&auto_route(&cfg, "auto").unwrap(), &img).as_deref(), Some("text-model"));
+        assert_eq!(
+            resolve(&auto_route(&cfg, "auto").unwrap(), &img).as_deref(),
+            Some("text-model")
+        );
     }
 
     #[test]

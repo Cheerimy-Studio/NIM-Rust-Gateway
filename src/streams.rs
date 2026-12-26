@@ -16,14 +16,30 @@ pub fn py_json(v: &Value) -> String {
 
     struct PyFmt;
     impl Formatter for PyFmt {
-        fn begin_object_key<W: Write + ?Sized>(&mut self, w: &mut W, first: bool) -> io::Result<()> {
-            if first { Ok(()) } else { w.write_all(b", ") }
+        fn begin_object_key<W: Write + ?Sized>(
+            &mut self,
+            w: &mut W,
+            first: bool,
+        ) -> io::Result<()> {
+            if first {
+                Ok(())
+            } else {
+                w.write_all(b", ")
+            }
         }
         fn begin_object_value<W: Write + ?Sized>(&mut self, w: &mut W) -> io::Result<()> {
             w.write_all(b": ")
         }
-        fn begin_array_value<W: Write + ?Sized>(&mut self, w: &mut W, first: bool) -> io::Result<()> {
-            if first { Ok(()) } else { w.write_all(b", ") }
+        fn begin_array_value<W: Write + ?Sized>(
+            &mut self,
+            w: &mut W,
+            first: bool,
+        ) -> io::Result<()> {
+            if first {
+                Ok(())
+            } else {
+                w.write_all(b", ")
+            }
         }
     }
     let mut buf: Vec<u8> = Vec::new();
@@ -69,7 +85,9 @@ impl Base {
 
     /// 处理一个 SSE 事件块。
     fn handle_raw(&mut self, raw: &str) -> Raw {
-        let Some(data) = crate::sse::data(raw) else { return Raw::None };
+        let Some(data) = crate::sse::data(raw) else {
+            return Raw::None;
+        };
         if data.is_empty() {
             return Raw::None;
         }
@@ -135,13 +153,20 @@ impl ResponsesStream {
     }
 
     pub fn feed(&mut self, chunk: &str, out: &mut String) {
-        if self.base.done { return; }
+        if self.base.done {
+            return;
+        }
         let events = match self.base.decoder.feed(chunk.as_bytes()) {
             Ok(events) => events,
-            Err(error) => { self.fail(&error, out); return; }
+            Err(error) => {
+                self.fail(&error, out);
+                return;
+            }
         };
         for raw in events {
-            if self.base.done { break; }
+            if self.base.done {
+                break;
+            }
             match self.base.handle_raw(&raw) {
                 Raw::Chunk(c) => self.handle_chunk(&c, out),
                 Raw::Done => self.finalize(out),
@@ -186,8 +211,14 @@ impl ResponsesStream {
             .and_then(|a| a.first())
             .cloned()
             .unwrap_or(Value::Null);
-        let Some(choice_obj) = choice.as_object() else { return };
-        if choice_obj.get("finish_reason").map(util::truthy).unwrap_or(false) {
+        let Some(choice_obj) = choice.as_object() else {
+            return;
+        };
+        if choice_obj
+            .get("finish_reason")
+            .map(util::truthy)
+            .unwrap_or(false)
+        {
             self.finish = Some(util::str_or(choice_obj.get("finish_reason"), ""));
         }
         let delta = choice_obj.get("delta").cloned().unwrap_or(Value::Null);
@@ -202,12 +233,17 @@ impl ResponsesStream {
         let resp = self.skeleton("in_progress", false);
         out.push_str(&sse_frame("response.created", &json!({"response": resp})));
         let resp = self.skeleton("in_progress", false);
-        out.push_str(&sse_frame("response.in_progress", &json!({"response": resp})));
+        out.push_str(&sse_frame(
+            "response.in_progress",
+            &json!({"response": resp}),
+        ));
     }
 
     fn skeleton(&self, status: &str, with_output: bool) -> Value {
         let incomplete = if status == "incomplete" {
-            Some(json!({"reason": if self.finish.as_deref() == Some("content_filter") { "content_filter" } else { "max_output_tokens" }}))
+            Some(
+                json!({"reason": if self.finish.as_deref() == Some("content_filter") { "content_filter" } else { "max_output_tokens" }}),
+            )
         } else {
             None
         };
@@ -236,17 +272,23 @@ impl ResponsesStream {
     fn build_output(&self) -> Vec<Value> {
         let mut items: Vec<(i64, Value)> = Vec::new();
         if !self.rs_acc.is_empty() {
-            items.push((self.rs_oi, json!({
-                "id": self.rs_id, "type": "reasoning",
-                "summary": [{"type": "summary_text", "text": self.rs_acc}],
-            })));
+            items.push((
+                self.rs_oi,
+                json!({
+                    "id": self.rs_id, "type": "reasoning",
+                    "summary": [{"type": "summary_text", "text": self.rs_acc}],
+                }),
+            ));
         }
         if !self.text_acc.is_empty() || self.tools.is_empty() {
-            items.push((self.msg_oi, json!({
-                "id": self.msg_id, "type": "message", "status": "completed",
-                "role": "assistant",
-                "content": [{"type": "output_text", "text": self.text_acc, "annotations": []}],
-            })));
+            items.push((
+                self.msg_oi,
+                json!({
+                    "id": self.msg_id, "type": "message", "status": "completed",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": self.text_acc, "annotations": []}],
+                }),
+            ));
         }
         for tool in self.tools.values() {
             items.push((tool.oi, self.tool_item(tool, "completed")));
@@ -331,7 +373,9 @@ impl ResponsesStream {
 
     fn content(&mut self, delta: &Map<String, Value>, out: &mut String) {
         let content = delta.get("content");
-        let Some(content) = content.and_then(|c| c.as_str()) else { return };
+        let Some(content) = content.and_then(|c| c.as_str()) else {
+            return;
+        };
         if content.is_empty() {
             return;
         }
@@ -427,7 +471,9 @@ impl ResponsesStream {
     }
 
     fn tools_delta(&mut self, delta: &Map<String, Value>, out: &mut String) {
-        let Some(tcs) = delta.get("tool_calls").and_then(|t| t.as_array()) else { return };
+        let Some(tcs) = delta.get("tool_calls").and_then(|t| t.as_array()) else {
+            return;
+        };
         for tc in tcs {
             let Some(tco) = tc.as_object() else { continue };
             let idx = util::int_or(tco.get("index").filter(|x| !x.is_null()), 0);
@@ -451,7 +497,13 @@ impl ResponsesStream {
                     id: util::rand_id("fc_"),
                     oi: self.next_oi,
                     call_id,
-                    name: util::str_or(tco.get("function").and_then(|f| f.as_object()).and_then(|f| f.get("name")).filter(|x| util::truthy(x)), ""),
+                    name: util::str_or(
+                        tco.get("function")
+                            .and_then(|f| f.as_object())
+                            .and_then(|f| f.get("name"))
+                            .filter(|x| util::truthy(x)),
+                        "",
+                    ),
                     args: String::new(),
                 };
                 self.next_oi += 1;
@@ -528,7 +580,14 @@ impl ResponsesStream {
         }
         let status = self.final_status();
         let resp = self.skeleton(status, true);
-        out.push_str(&sse_frame(if status == "incomplete" { "response.incomplete" } else { "response.completed" }, &json!({"response": resp})));
+        out.push_str(&sse_frame(
+            if status == "incomplete" {
+                "response.incomplete"
+            } else {
+                "response.completed"
+            },
+            &json!({"response": resp}),
+        ));
     }
 
     /// 上游中断/超时：发出 response.failed 事件并终止。
@@ -598,13 +657,20 @@ impl AnthropicStream {
     }
 
     pub fn feed(&mut self, chunk: &str, out: &mut String) {
-        if self.base.done { return; }
+        if self.base.done {
+            return;
+        }
         let events = match self.base.decoder.feed(chunk.as_bytes()) {
             Ok(events) => events,
-            Err(error) => { self.fail(&error, out); return; }
+            Err(error) => {
+                self.fail(&error, out);
+                return;
+            }
         };
         for raw in events {
-            if self.base.done { break; }
+            if self.base.done {
+                break;
+            }
             match self.base.handle_raw(&raw) {
                 Raw::Chunk(c) => self.handle_chunk(&c, out),
                 Raw::Done => self.finalize(out),
@@ -646,8 +712,14 @@ impl AnthropicStream {
             .and_then(|a| a.first())
             .cloned()
             .unwrap_or(Value::Null);
-        let Some(choice_obj) = choice.as_object() else { return };
-        if choice_obj.get("finish_reason").map(util::truthy).unwrap_or(false) {
+        let Some(choice_obj) = choice.as_object() else {
+            return;
+        };
+        if choice_obj
+            .get("finish_reason")
+            .map(util::truthy)
+            .unwrap_or(false)
+        {
             self.finish = Some(util::str_or(choice_obj.get("finish_reason"), ""));
         }
         let delta = choice_obj.get("delta").cloned().unwrap_or(Value::Null);
@@ -756,7 +828,9 @@ impl AnthropicStream {
     }
 
     fn tools_delta(&mut self, delta: &Map<String, Value>, out: &mut String) {
-        let Some(tcs) = delta.get("tool_calls").and_then(|t| t.as_array()) else { return };
+        let Some(tcs) = delta.get("tool_calls").and_then(|t| t.as_array()) else {
+            return;
+        };
         for tc in tcs {
             let Some(tco) = tc.as_object() else { continue };
             let idx = util::int_or(tco.get("index").filter(|x| !x.is_null()), 0);
@@ -791,7 +865,15 @@ impl AnthropicStream {
                         .filter(|x| util::truthy(x)),
                     "",
                 );
-                self.tools.insert(idx, AnTool { idx: blk, id, name, args: String::new() });
+                self.tools.insert(
+                    idx,
+                    AnTool {
+                        idx: blk,
+                        id,
+                        name,
+                        args: String::new(),
+                    },
+                );
                 let t = &self.tools[&idx];
                 out.push_str(&sse_frame(
                     "content_block_start",
@@ -920,26 +1002,36 @@ impl AnthropicStream {
 mod tests {
     use super::*;
 
-    fn frame(value: Value) -> String { format!("data: {}\r\n\r\n", value) }
+    fn frame(value: Value) -> String {
+        format!("data: {}\r\n\r\n", value)
+    }
     fn payloads(out: &str) -> Vec<Value> {
-        out.lines().filter_map(|line| line.strip_prefix("data: "))
-            .map(|data| serde_json::from_str(data).unwrap()).collect()
+        out.lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .map(|data| serde_json::from_str(data).unwrap())
+            .collect()
     }
 
     #[test]
     fn tool_name_is_not_duplicated_and_output_indices_match() {
         let mut stream = ResponsesStream::new("test");
         let mut out = String::new();
-        stream.feed(&frame(json!({"choices":[{"delta":{"tool_calls":[
-            {"index":5,"id":"call_a","function":{"name":"weather","arguments":"{}"}},
-            {"index":2,"id":"call_b","function":{"name":"time","arguments":"{}"}}
-        ]}}]})), &mut out);
+        stream.feed(
+            &frame(json!({"choices":[{"delta":{"tool_calls":[
+                {"index":5,"id":"call_a","function":{"name":"weather","arguments":"{}"}},
+                {"index":2,"id":"call_b","function":{"name":"time","arguments":"{}"}}
+            ]}}]})),
+            &mut out,
+        );
         stream.feed("data: [DONE]\r\n\r\n", &mut out);
         let events = payloads(&out);
         let response = &events.last().unwrap()["response"];
         assert_eq!(response["output"][0]["name"], "weather");
         assert_eq!(response["output"][1]["name"], "time");
-        for event in events.iter().filter(|e| e["type"] == "response.output_item.added") {
+        for event in events
+            .iter()
+            .filter(|e| e["type"] == "response.output_item.added")
+        {
             let index = event["output_index"].as_u64().unwrap() as usize;
             assert_eq!(response["output"][index]["id"], event["item"]["id"]);
         }
@@ -948,7 +1040,7 @@ mod tests {
     #[test]
     fn both_converters_accept_split_crlf_and_ignore_post_terminal_data() {
         let input = frame(json!({"choices":[{"delta":{"content":"你好"},"finish_reason":"stop"}]}));
-        for split in input.char_indices().map(|(i,_)| i) {
+        for split in input.char_indices().map(|(i, _)| i) {
             let mut responses = ResponsesStream::new("test");
             let mut anthropic = AnthropicStream::new("test", 2);
             let mut rs = String::new();
@@ -970,9 +1062,15 @@ mod tests {
     fn length_limit_emits_incomplete_and_error_is_terminal() {
         let mut stream = ResponsesStream::new("test");
         let mut out = String::new();
-        stream.feed(&frame(json!({"choices":[{"delta":{"content":"partial"},"finish_reason":"length"}]})), &mut out);
+        stream.feed(
+            &frame(json!({"choices":[{"delta":{"content":"partial"},"finish_reason":"length"}]})),
+            &mut out,
+        );
         stream.feed("data: [DONE]\n\n", &mut out);
-        assert_eq!(payloads(&out).last().unwrap()["type"], "response.incomplete");
+        assert_eq!(
+            payloads(&out).last().unwrap()["type"],
+            "response.incomplete"
+        );
         assert!(!out.contains("response.completed"));
         let mut stream = ResponsesStream::new("test");
         out.clear();
@@ -987,7 +1085,9 @@ mod tests {
     #[test]
     fn reasoning_is_preserved_without_content_guesses() {
         let reasoning = "!".repeat(32);
-        let chunk = frame(json!({"choices":[{"delta":{"reasoning_content":reasoning},"finish_reason":"stop"}]}));
+        let chunk = frame(
+            json!({"choices":[{"delta":{"reasoning_content":reasoning},"finish_reason":"stop"}]}),
+        );
         let mut responses = ResponsesStream::new("test");
         let mut anthropic = AnthropicStream::new("test", 1);
         let mut out = String::new();

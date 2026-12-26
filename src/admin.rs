@@ -3,7 +3,7 @@
 use crate::pool;
 use crate::proxy;
 use crate::queue;
-use crate::store::{store, csrf_token, session_cookie, verify_password, hash_password, Value};
+use crate::store::{csrf_token, hash_password, session_cookie, store, verify_password, Value};
 use crate::upstreams;
 use crate::util;
 use crate::webhttp::*;
@@ -139,10 +139,18 @@ fn constant_eq(a: &str, b: &str) -> bool {
 }
 
 fn json_dict(body: &Bytes) -> Option<Value> {
-    serde_json::from_slice::<Value>(body).ok().filter(|v| v.is_object())
+    serde_json::from_slice::<Value>(body)
+        .ok()
+        .filter(|v| v.is_object())
 }
 
-fn set_cookie_header(name: &str, value: &str, http_only: bool, delete: bool, secure: bool) -> String {
+fn set_cookie_header(
+    name: &str,
+    value: &str,
+    http_only: bool,
+    delete: bool,
+    secure: bool,
+) -> String {
     let mut s = format!("{}={}; Path=/; SameSite=Lax", name, value);
     if http_only {
         s.push_str("; HttpOnly");
@@ -176,24 +184,40 @@ fn query_get(query: &Option<String>, key: &str) -> String {
 
 pub async fn login(headers: &HeaderMap, ip: String, body: Bytes) -> Response {
     if !login_content_type_ok(headers) {
-        return (StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            axum::Json(json!({"error": {"message": "登录请求必须使用 application/json", "type": "auth"}}))).into_response();
+        return (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            axum::Json(
+                json!({"error": {"message": "登录请求必须使用 application/json", "type": "auth"}}),
+            ),
+        )
+            .into_response();
     }
     if !login_origin_ok(headers) {
-        return (StatusCode::FORBIDDEN,
-            axum::Json(json!({"error": {"message": "跨站登录被拒绝", "type": "auth"}}))).into_response();
+        return (
+            StatusCode::FORBIDDEN,
+            axum::Json(json!({"error": {"message": "跨站登录被拒绝", "type": "auth"}})),
+        )
+            .into_response();
     }
     let body_v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let cfg = store().load();
     let cfg = cfg.get("config").cloned().unwrap_or(json!({}));
     let username = util::str_or(body_v.get("username"), "").trim().to_string();
     let password = util::str_or(body_v.get("password"), "");
-    let rate_key = format!("admin:{ip}:{}", util::char_prefix(&username.to_lowercase(), 320));
+    let rate_key = format!(
+        "admin:{ip}:{}",
+        util::char_prefix(&username.to_lowercase(), 320)
+    );
     if !login_rate_ok(&rate_key) {
         return login_throttled();
     }
     let ok_user = username.eq_ignore_ascii_case(&util::str_or(cfg.get("admin_username"), ""));
-    let ok_pass = match verify_login_password(password, Some(util::str_or(cfg.get("admin_password_hash"), ""))).await {
+    let ok_pass = match verify_login_password(
+        password,
+        Some(util::str_or(cfg.get("admin_password_hash"), "")),
+    )
+    .await
+    {
         Ok(ok) => ok,
         Err(response) => return response,
     };
@@ -210,16 +234,36 @@ pub async fn login(headers: &HeaderMap, ip: String, body: Bytes) -> Response {
     let secure = headers
         .get("x-forwarded-proto")
         .and_then(|x| x.to_str().ok())
-        .map(|p| p.split(',').next().unwrap_or("").trim().eq_ignore_ascii_case("https"))
+        .map(|p| {
+            p.split(',')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .eq_ignore_ascii_case("https")
+        })
         .unwrap_or(false);
     let mut resp = axum::Json(json!({"ok": true, "csrf": csrf})).into_response();
     resp.headers_mut().append(
         axum::http::header::SET_COOKIE,
-        axum::http::HeaderValue::from_str(&set_cookie_header("ngw_session", &session, true, false, secure)).unwrap(),
+        axum::http::HeaderValue::from_str(&set_cookie_header(
+            "ngw_session",
+            &session,
+            true,
+            false,
+            secure,
+        ))
+        .unwrap(),
     );
     resp.headers_mut().append(
         axum::http::header::SET_COOKIE,
-        axum::http::HeaderValue::from_str(&set_cookie_header(CSRF_COOKIE, &csrf, true, false, secure)).unwrap(),
+        axum::http::HeaderValue::from_str(&set_cookie_header(
+            CSRF_COOKIE,
+            &csrf,
+            true,
+            false,
+            secure,
+        ))
+        .unwrap(),
     );
     resp
 }
@@ -232,11 +276,13 @@ pub async fn logout(headers: &HeaderMap) -> Response {
     let mut resp = axum::Json(json!({"ok": true})).into_response();
     resp.headers_mut().append(
         axum::http::header::SET_COOKIE,
-        axum::http::HeaderValue::from_str(&set_cookie_header("ngw_session", "", true, true, false)).unwrap(),
+        axum::http::HeaderValue::from_str(&set_cookie_header("ngw_session", "", true, true, false))
+            .unwrap(),
     );
     resp.headers_mut().append(
         axum::http::header::SET_COOKIE,
-        axum::http::HeaderValue::from_str(&set_cookie_header(CSRF_COOKIE, "", true, true, false)).unwrap(),
+        axum::http::HeaderValue::from_str(&set_cookie_header(CSRF_COOKIE, "", true, true, false))
+            .unwrap(),
     );
     resp
 }
@@ -257,7 +303,8 @@ pub async fn overview(headers: &HeaderMap) -> Response {
     let cfg = db.get("config").cloned().unwrap_or(json!({}));
     let now = util::now_i();
     let day = util::local_day(now);
-    let mut counts = json!({"total": 0, "enabled": 0, "banned": 0, "invalid": 0, "manual_disabled": 0});
+    let mut counts =
+        json!({"total": 0, "enabled": 0, "banned": 0, "invalid": 0, "manual_disabled": 0});
     let mut daily_req = 0i64;
     let mut daily_tok = 0i64;
     let mut risky: Vec<Value> = Vec::new();
@@ -274,14 +321,23 @@ pub async fn overview(headers: &HeaderMap) -> Response {
                     counts["invalid"] = json!(util::int_or(Some(&counts["invalid"]), 0) + 1);
                 }
             } else {
-                counts["manual_disabled"] = json!(util::int_or(Some(&counts["manual_disabled"]), 0) + 1);
+                counts["manual_disabled"] =
+                    json!(util::int_or(Some(&counts["manual_disabled"]), 0) + 1);
             }
-            let d = k.get("daily").and_then(|d| d.get(&day)).cloned().unwrap_or(json!({}));
+            let d = k
+                .get("daily")
+                .and_then(|d| d.get(&day))
+                .cloned()
+                .unwrap_or(json!({}));
             daily_req += util::int_or(d.get("requests"), 0);
             daily_tok += util::int_or(d.get("tokens"), 0);
             let total_requests = util::int_or(k.get("total_requests"), 0);
             let total_fail = util::int_or(k.get("total_fail"), 0);
-            let ratio = if total_requests > 0 { total_fail as f64 / total_requests as f64 } else { 0.0 };
+            let ratio = if total_requests > 0 {
+                total_fail as f64 / total_requests as f64
+            } else {
+                0.0
+            };
             let consec = util::int_or(k.get("consecutive_failures"), 0);
             if (ratio >= 0.4 && total_fail >= 3) || consec >= 2 {
                 risky.push(json!({
@@ -308,15 +364,26 @@ pub async fn overview(headers: &HeaderMap) -> Response {
     if let Some(buckets) = db.get("buckets").and_then(|b| b.as_object()) {
         for b in buckets.values() {
             if let Some(a) = b.as_array() {
-                rpm += a.iter().filter(|t| t.as_f64().map(|tv| now as f64 - tv < 60.0).unwrap_or(false)).count() as i64;
+                rpm += a
+                    .iter()
+                    .filter(|t| t.as_f64().map(|tv| now as f64 - tv < 60.0).unwrap_or(false))
+                    .count() as i64;
             }
         }
     }
-    let today = db.get("stats").and_then(|s| s.get(&day)).cloned().unwrap_or(json!({"total": 0, "success": 0, "fail": 0, "models": {}}));
+    let today = db
+        .get("stats")
+        .and_then(|s| s.get(&day))
+        .cloned()
+        .unwrap_or(json!({"total": 0, "success": 0, "fail": 0, "models": {}}));
     let mut models: Vec<(String, i64)> = today
         .get("models")
         .and_then(|m| m.as_object())
-        .map(|m| m.iter().map(|(k, v)| (k.clone(), util::int_or(Some(v), 0))).collect())
+        .map(|m| {
+            m.iter()
+                .map(|(k, v)| (k.clone(), util::int_or(Some(v), 0)))
+                .collect()
+        })
         .unwrap_or_default();
     models.sort_by_key(|a| std::cmp::Reverse(a.1));
     let models: Vec<Value> = models
@@ -330,7 +397,11 @@ pub async fn overview(headers: &HeaderMap) -> Response {
         .map(|a| {
             a.iter()
                 .filter(|r| {
-                    let st = r.as_array().and_then(|x| x.get(4)).and_then(|x| x.as_i64()).unwrap_or(0);
+                    let st = r
+                        .as_array()
+                        .and_then(|x| x.get(4))
+                        .and_then(|x| x.as_i64())
+                        .unwrap_or(0);
                     st >= 400
                 })
                 .take(8)
@@ -344,7 +415,11 @@ pub async fn overview(headers: &HeaderMap) -> Response {
     let queue_now = db
         .get("queue")
         .and_then(|q| q.as_array())
-        .map(|a| a.iter().filter(|e| e.is_object() && util::f64_or(e.get("t"), 0.0) >= qcut as f64).count())
+        .map(|a| {
+            a.iter()
+                .filter(|e| e.is_object() && util::f64_or(e.get("t"), 0.0) >= qcut as f64)
+                .count()
+        })
         .unwrap_or(0);
     let rl_cfg = util::cfg_int(&cfg, "rate_limit_per_minute", 20);
     let enabled_n = util::int_or(Some(&counts["enabled"]), 0);
@@ -379,16 +454,32 @@ pub async fn keys(headers: &HeaderMap, query: Option<String>) -> Response {
     let q = query_get(&query, "q").trim().to_lowercase();
     let status = {
         let s = query_get(&query, "status");
-        if s.is_empty() { "all".to_string() } else { s }
+        if s.is_empty() {
+            "all".to_string()
+        } else {
+            s
+        }
     };
-    let page = query_get(&query, "page").parse::<i64>().unwrap_or(1).clamp(1, 1_000_000);
+    let page = query_get(&query, "page")
+        .parse::<i64>()
+        .unwrap_or(1)
+        .clamp(1, 1_000_000);
     let per = 20;
     let now = util::now_i();
     let day = util::local_day(now);
     let up_names: HashMap<String, String> = db
         .get("upstreams")
         .and_then(|u| u.as_array())
-        .map(|a| a.iter().map(|u| (util::str_or(u.get("id"), ""), util::str_or(u.get("name"), ""))).collect())
+        .map(|a| {
+            a.iter()
+                .map(|u| {
+                    (
+                        util::str_or(u.get("id"), ""),
+                        util::str_or(u.get("name"), ""),
+                    )
+                })
+                .collect()
+        })
         .unwrap_or_default();
     let mut rows: Vec<Value> = Vec::new();
     let keys: Vec<Value> = db
@@ -399,7 +490,10 @@ pub async fn keys(headers: &HeaderMap, query: Option<String>) -> Response {
     for k in keys.iter().rev() {
         let email = util::str_or(k.get("email"), "");
         let apikey = util::str_or(k.get("apikey"), "");
-        if !q.is_empty() && !email.to_lowercase().contains(&q) && !apikey.to_lowercase().contains(&q) {
+        if !q.is_empty()
+            && !email.to_lowercase().contains(&q)
+            && !apikey.to_lowercase().contains(&q)
+        {
             continue;
         }
         let enabled = k.get("enabled").map(util::truthy).unwrap_or(false);
@@ -419,14 +513,27 @@ pub async fn keys(headers: &HeaderMap, query: Option<String>) -> Response {
             .get("buckets")
             .and_then(|b| b.get(&kid))
             .and_then(|b| b.as_array())
-            .map(|a| a.iter().filter(|t| t.as_f64().map(|tv| now as f64 - tv < 60.0).unwrap_or(false)).count())
+            .map(|a| {
+                a.iter()
+                    .filter(|t| t.as_f64().map(|tv| now as f64 - tv < 60.0).unwrap_or(false))
+                    .count()
+            })
             .unwrap_or(0);
         row["rpm_used"] = json!(rpm_used);
         let tr = util::int_or(k.get("total_requests"), 0);
         let tf = util::int_or(k.get("total_fail"), 0);
         row["fail_ratio"] = json!(if tr > 0 { tf * 100 / tr } else { 0 });
-        row["today"] = k.get("daily").and_then(|d| d.get(&day)).cloned().unwrap_or(json!({"requests": 0, "tokens": 0}));
-        row["upstream_name"] = Value::from(up_names.get(&util::str_or(k.get("upstream_id"), "")).cloned().unwrap_or_else(|| "-".into()));
+        row["today"] = k
+            .get("daily")
+            .and_then(|d| d.get(&day))
+            .cloned()
+            .unwrap_or(json!({"requests": 0, "tokens": 0}));
+        row["upstream_name"] = Value::from(
+            up_names
+                .get(&util::str_or(k.get("upstream_id"), ""))
+                .cloned()
+                .unwrap_or_else(|| "-".into()),
+        );
         row["inflight"] = json!(pool::inflight_of(&kid));
         rows.push(row);
     }
@@ -459,11 +566,25 @@ pub async fn keydetail(headers: &HeaderMap, query: Option<String>) -> Response {
                     .get("buckets")
                     .and_then(|b| b.get(&kid))
                     .and_then(|b| b.as_array())
-                    .map(|a| a.iter().filter(|t| t.as_f64().map(|tv| now as f64 - tv < 60.0).unwrap_or(false)).count())
+                    .map(|a| {
+                        a.iter()
+                            .filter(|t| {
+                                t.as_f64().map(|tv| now as f64 - tv < 60.0).unwrap_or(false)
+                            })
+                            .count()
+                    })
                     .unwrap_or(0);
                 row["rpm_used"] = json!(rpm_used);
-                row["today"] = k.get("daily").and_then(|d| d.get(&day)).cloned().unwrap_or(json!({"requests": 0, "tokens": 0}));
-                row["rate_limit"] = json!(util::cfg_int(db.get("config").unwrap_or(&json!({})), "rate_limit_per_minute", 20));
+                row["today"] = k
+                    .get("daily")
+                    .and_then(|d| d.get(&day))
+                    .cloned()
+                    .unwrap_or(json!({"requests": 0, "tokens": 0}));
+                row["rate_limit"] = json!(util::cfg_int(
+                    db.get("config").unwrap_or(&json!({})),
+                    "rate_limit_per_minute",
+                    20
+                ));
                 if let Some(ups) = db.get("upstreams").and_then(|u| u.as_array()) {
                     for u in ups {
                         if util::str_or(u.get("id"), "") == util::str_or(k.get("upstream_id"), "") {
@@ -471,15 +592,28 @@ pub async fn keydetail(headers: &HeaderMap, query: Option<String>) -> Response {
                         }
                     }
                 }
-                let recent = k.get("recent").and_then(|r| r.as_array()).map(|a| a.iter().take(10).cloned().collect()).unwrap_or(vec![]);
+                let recent = k
+                    .get("recent")
+                    .and_then(|r| r.as_array())
+                    .map(|a| a.iter().take(10).cloned().collect())
+                    .unwrap_or(vec![]);
                 return json_resp(json!({"key": row, "recent": recent}));
             }
         }
     }
-    (StatusCode::NOT_FOUND, axum::Json(json!({"error": {"message": "密钥不存在", "type": "not_found"}}))).into_response()
+    (
+        StatusCode::NOT_FOUND,
+        axum::Json(json!({"error": {"message": "密钥不存在", "type": "not_found"}})),
+    )
+        .into_response()
 }
 
-pub async fn keys_import(headers: &HeaderMap, multipart: bool, body: Bytes, form: Option<(String, String, Vec<u8>)>) -> Response {
+pub async fn keys_import(
+    headers: &HeaderMap,
+    multipart: bool,
+    body: Bytes,
+    form: Option<(String, String, Vec<u8>)>,
+) -> Response {
     if let Err(e) = require(headers, true) {
         return e;
     }
@@ -487,7 +621,11 @@ pub async fn keys_import(headers: &HeaderMap, multipart: bool, body: Bytes, form
         match form {
             Some((t, uid, file)) => {
                 if file.len() > 5 * 1024 * 1024 {
-                    return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "文件过大（>5MB）"}}))).into_response();
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(json!({"error": {"message": "文件过大（>5MB）"}})),
+                    )
+                        .into_response();
                 }
                 (t, String::from_utf8_lossy(&file).to_string(), uid)
             }
@@ -504,7 +642,11 @@ pub async fn keys_import(headers: &HeaderMap, multipart: bool, body: Bytes, form
         }
     };
     if text.trim().is_empty() && file_text.trim().is_empty() {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "请粘贴账户数据或选择 CSV 文件"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "请粘贴账户数据或选择 CSV 文件"}})),
+        )
+            .into_response();
     }
     let ups = upstreams::all_upstreams();
     let valid_ids: Vec<String> = ups.iter().map(|u| util::str_or(u.get("id"), "")).collect();
@@ -575,7 +717,11 @@ pub async fn keys_op(headers: &HeaderMap, body: Bytes) -> Response {
         return e;
     }
     let Some(body) = json_dict(&body) else {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "请求体格式错误"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "请求体格式错误"}})),
+        )
+            .into_response();
     };
     let op = util::str_or(body.get("op"), "");
     let kid = util::str_or(body.get("id"), "");
@@ -589,7 +735,11 @@ pub async fn keys_op(headers: &HeaderMap, body: Bytes) -> Response {
         "unban" => json_resp(json!({"ok": pool::unban(&kid)})),
         "delete" => json_resp(json!({"ok": pool::delete_key(&kid)})),
         "reset" => json_resp(json!({"ok": pool::reset_stats(&kid)})),
-        _ => (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "未知操作"}}))).into_response(),
+        _ => (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "未知操作"}})),
+        )
+            .into_response(),
     }
 }
 
@@ -598,16 +748,29 @@ pub async fn keys_batch(headers: &HeaderMap, body: Bytes) -> Response {
         return e;
     }
     let Some(body) = json_dict(&body) else {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "请求体格式错误"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "请求体格式错误"}})),
+        )
+            .into_response();
     };
     let op = util::str_or(body.get("op"), "");
     let ids: Vec<String> = body
         .get("ids")
         .and_then(|i| i.as_array())
-        .map(|a| a.iter().map(|x| util::str_or(Some(x), "")).filter(|x| !x.is_empty()).collect())
+        .map(|a| {
+            a.iter()
+                .map(|x| util::str_or(Some(x), ""))
+                .filter(|x| !x.is_empty())
+                .collect()
+        })
         .unwrap_or_default();
     if ids.is_empty() {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "未选择账号"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "未选择账号"}})),
+        )
+            .into_response();
     }
     if op == "test" {
         let mut results = Map::new();
@@ -646,9 +809,16 @@ pub async fn keys_batch(headers: &HeaderMap, body: Bytes) -> Response {
         }
         "move" => {
             let target = util::str_or(body.get("upstream_id"), "");
-            let valid: Vec<String> = upstreams::all_upstreams().iter().map(|u| util::str_or(u.get("id"), "")).collect();
+            let valid: Vec<String> = upstreams::all_upstreams()
+                .iter()
+                .map(|u| util::str_or(u.get("id"), ""))
+                .collect();
             if !valid.contains(&target) {
-                return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "目标渠道不存在"}}))).into_response();
+                return (
+                    StatusCode::BAD_REQUEST,
+                    axum::Json(json!({"error": {"message": "目标渠道不存在"}})),
+                )
+                    .into_response();
             }
             store().update(|db| {
                 if let Some(keys) = db.get_mut("keys").and_then(|k| k.as_array_mut()) {
@@ -665,7 +835,11 @@ pub async fn keys_batch(headers: &HeaderMap, body: Bytes) -> Response {
             return json_resp(json!({"ok": true, "moved": ids.len()}));
         }
         _ => {
-            return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "未知操作"}}))).into_response();
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({"error": {"message": "未知操作"}})),
+            )
+                .into_response();
         }
     }
     json_resp(json!({"ok": true, "results": results}))
@@ -676,10 +850,18 @@ pub async fn keys_clear_all(headers: &HeaderMap, body: Bytes) -> Response {
         return e;
     }
     let Some(body) = json_dict(&body) else {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "请求体格式错误"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "请求体格式错误"}})),
+        )
+            .into_response();
     };
     if util::str_or(body.get("confirm"), "") != "yes" {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "缺少确认参数"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "缺少确认参数"}})),
+        )
+            .into_response();
     }
     json_resp(json!({"ok": true, "removed": pool::clear_all()}))
 }
@@ -704,12 +886,7 @@ fn recent_flags(db: &Value, key: &str) -> Vec<i64> {
     db.get("up_recent")
         .and_then(|r| r.get(key))
         .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .take(10)
-                .map(|v| v.as_i64().unwrap_or(0))
-                .collect()
-        })
+        .map(|a| a.iter().take(10).map(|v| v.as_i64().unwrap_or(0)).collect())
         .unwrap_or_default()
 }
 
@@ -721,7 +898,11 @@ fn upstream_row(db: &Value, u: &Value) -> Value {
     let keys: Vec<&Value> = db
         .get("keys")
         .and_then(|k| k.as_array())
-        .map(|a| a.iter().filter(|k| util::str_or(k.get("upstream_id"), "") == uid).collect())
+        .map(|a| {
+            a.iter()
+                .filter(|k| util::str_or(k.get("upstream_id"), "") == uid)
+                .collect()
+        })
         .unwrap_or_default();
     let today_req: i64 = keys
         .iter()
@@ -733,19 +914,31 @@ fn upstream_row(db: &Value, u: &Value) -> Value {
                 .unwrap_or(0)
         })
         .sum();
-    let rec = db.get("up_recent").and_then(|r| r.get(&uid)).and_then(|r| r.as_array()).cloned().unwrap_or_default();
+    let rec = db
+        .get("up_recent")
+        .and_then(|r| r.get(&uid))
+        .and_then(|r| r.as_array())
+        .cloned()
+        .unwrap_or_default();
     let ok_n = rec.iter().filter(|v| v.as_i64().unwrap_or(0) != 0).count();
     let score = ((ok_n as f64 + 5.0) / (rec.len() as f64 + 10.0) * 100.0).round() as i64;
     let mut row = u.clone();
     if let Some(o) = row.as_object_mut() {
         o.insert("keys".into(), json!(keys.len()));
-        o.insert("enabled_keys".into(), json!(keys.iter().filter(|k| k.get("enabled").map(util::truthy).unwrap_or(false)).count()));
+        o.insert(
+            "enabled_keys".into(),
+            json!(keys
+                .iter()
+                .filter(|k| k.get("enabled").map(util::truthy).unwrap_or(false))
+                .count()),
+        );
         o.insert("today_requests".into(), json!(today_req));
-        let minute_used = db
-            .get("pool_buckets")
-            .and_then(|b| b.get(&uid));
+        let minute_used = db.get("pool_buckets").and_then(|b| b.get(&uid));
         let mu = match minute_used {
-            Some(Value::Array(a)) => a.iter().filter(|t| t.as_f64().map(|tv| now as f64 - tv < 60.0).unwrap_or(false)).count() as i64,
+            Some(Value::Array(a)) => a
+                .iter()
+                .filter(|t| t.as_f64().map(|tv| now as f64 - tv < 60.0).unwrap_or(false))
+                .count() as i64,
             Some(Value::Object(m)) => m.get(&minute).and_then(util::py_int).unwrap_or(0),
             _ => 0,
         };
@@ -753,9 +946,28 @@ fn upstream_row(db: &Value, u: &Value) -> Value {
         o.insert("feasibility".into(), json!(score));
         o.insert("recent".into(), json!(rec.len()));
         o.insert("recent_flags".into(), json!(recent_flags(db, &uid)));
-        o.insert("model_map_count".into(), json!(u.get("model_map").and_then(|m| m.as_object()).map(|m| m.len()).unwrap_or(0)));
-        o.insert("hide_errors_global".into(), json!(db.pointer("/config/hide_upstream_errors").map(util::truthy).unwrap_or(true)));
-        o.insert("hide_mapped_global".into(), json!(db.pointer("/config/hide_mapped_names").map(util::truthy).unwrap_or(true)));
+        o.insert(
+            "model_map_count".into(),
+            json!(u
+                .get("model_map")
+                .and_then(|m| m.as_object())
+                .map(|m| m.len())
+                .unwrap_or(0)),
+        );
+        o.insert(
+            "hide_errors_global".into(),
+            json!(db
+                .pointer("/config/hide_upstream_errors")
+                .map(util::truthy)
+                .unwrap_or(true)),
+        );
+        o.insert(
+            "hide_mapped_global".into(),
+            json!(db
+                .pointer("/config/hide_mapped_names")
+                .map(util::truthy)
+                .unwrap_or(true)),
+        );
     }
     row
 }
@@ -778,11 +990,19 @@ pub async fn upstreams_save(headers: &HeaderMap, body: Bytes) -> Response {
         return e;
     }
     let Some(body) = json_dict(&body) else {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "请求体格式错误"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "请求体格式错误"}})),
+        )
+            .into_response();
     };
     let (row, err) = upstreams::save(&body);
     let Some(row) = row else {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": err}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": err}})),
+        )
+            .into_response();
     };
     let db = store().load();
     let rows: Vec<Value> = db
@@ -798,11 +1018,19 @@ pub async fn upstreams_delete(headers: &HeaderMap, body: Bytes) -> Response {
         return e;
     }
     let Some(body) = json_dict(&body) else {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "请求体格式错误"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "请求体格式错误"}})),
+        )
+            .into_response();
     };
     let (ok, err) = upstreams::delete(&util::str_or(body.get("id"), ""));
     if !ok {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": err}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": err}})),
+        )
+            .into_response();
     }
     let db = store().load();
     let rows: Vec<Value> = db
@@ -819,7 +1047,10 @@ pub async fn logs(headers: &HeaderMap) -> Response {
     }
     let db = store().load();
     let rows = db.get("logs").cloned().unwrap_or(json!([]));
-    let enabled = db.pointer("/config/log_enabled").map(util::truthy).unwrap_or(true);
+    let enabled = db
+        .pointer("/config/log_enabled")
+        .map(util::truthy)
+        .unwrap_or(true);
     json_resp(json!({"rows": rows, "enabled": enabled}))
 }
 
@@ -841,7 +1072,10 @@ pub async fn analytics(headers: &HeaderMap, query: Option<String>) -> Response {
     if let Err(e) = require(headers, false) {
         return e;
     }
-    let days = query_get(&query, "days").parse::<i64>().unwrap_or(7).clamp(1, 14);
+    let days = query_get(&query, "days")
+        .parse::<i64>()
+        .unwrap_or(7)
+        .clamp(1, 14);
     let db = store().load();
     let cfg = db.get("config").cloned().unwrap_or(json!({}));
     let auto_names: std::collections::HashSet<String> = crate::routing::auto_names(&cfg)
@@ -849,7 +1083,10 @@ pub async fn analytics(headers: &HeaderMap, query: Option<String>) -> Response {
         .map(|n| n.to_lowercase())
         .collect();
     let now = util::now_i();
-    let day_keys: Vec<String> = (0..days).rev().map(|i| util::local_day(now - i * 86400)).collect();
+    let day_keys: Vec<String> = (0..days)
+        .rev()
+        .map(|i| util::local_day(now - i * 86400))
+        .collect();
     let wanted: std::collections::HashSet<&str> = day_keys.iter().map(|s| s.as_str()).collect();
 
     // 升级前的数据没有 stats 计费字段，用用户计费日志兜底（日志有保留上限，仅作近期补充）
@@ -900,7 +1137,10 @@ pub async fn analytics(headers: &HeaderMap, query: Option<String>) -> Response {
     let mut ch_names: HashMap<String, String> = HashMap::new();
     if let Some(arr) = db.get("upstreams").and_then(|v| v.as_array()) {
         for u in arr {
-            ch_names.insert(util::str_or(u.get("id"), ""), util::str_or(u.get("name"), ""));
+            ch_names.insert(
+                util::str_or(u.get("id"), ""),
+                util::str_or(u.get("name"), ""),
+            );
         }
     }
 
@@ -957,7 +1197,10 @@ pub async fn analytics(headers: &HeaderMap, query: Option<String>) -> Response {
             day_models = f.models.clone();
         }
         let mut day_model_cost: HashMap<String, f64> = HashMap::new();
-        if let Some(m) = st.and_then(|s| s.get("model_cost")).and_then(|m| m.as_object()) {
+        if let Some(m) = st
+            .and_then(|s| s.get("model_cost"))
+            .and_then(|m| m.as_object())
+        {
             for (k, v) in m {
                 day_model_cost.insert(k.clone(), util::f64_or(Some(v), 0.0));
             }
@@ -965,7 +1208,10 @@ pub async fn analytics(headers: &HeaderMap, query: Option<String>) -> Response {
             day_model_cost = f.model_cost.clone();
         }
         let mut day_channels: HashMap<String, i64> = HashMap::new();
-        if let Some(m) = st.and_then(|s| s.get("channels")).and_then(|m| m.as_object()) {
+        if let Some(m) = st
+            .and_then(|s| s.get("channels"))
+            .and_then(|m| m.as_object())
+        {
             for (k, v) in m {
                 day_channels.insert(k.clone(), util::int_or(Some(v), 0));
             }
@@ -989,15 +1235,18 @@ pub async fn analytics(headers: &HeaderMap, query: Option<String>) -> Response {
             "cost": util::round6(d_cost),
         }));
     }
-    let mut model_rows: Vec<(String, i64, f64)> =
-        models.into_iter().map(|(m, (c, cost))| (m, c, cost)).collect();
+    let mut model_rows: Vec<(String, i64, f64)> = models
+        .into_iter()
+        .map(|(m, (c, cost))| (m, c, cost))
+        .collect();
     model_rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let model_rows: Vec<Value> = model_rows
         .into_iter()
         .take(50)
         .map(|(model, count, cost)| json!({"model": model, "count": count, "cost": util::round6(cost)}))
         .collect();
-    let mut channel_rows: Vec<(String, i64)> = channels.into_iter().map(|(id, (c, _))| (id, c)).collect();
+    let mut channel_rows: Vec<(String, i64)> =
+        channels.into_iter().map(|(id, (c, _))| (id, c)).collect();
     channel_rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let channel_rows: Vec<Value> = channel_rows
         .into_iter()
@@ -1107,13 +1356,11 @@ const STR_SETTINGS: &[&str] = &[
     "model_limits",
     "public_origin",
     "allowed_origins",
-    "trusted_proxies",
 ];
 const BOOL_SETTINGS: &[&str] = &[
     "recovery_enabled",
     "tool_compact_enabled",
     "transparent_upstream",
-    "device_login_enabled",
     "log_enabled",
     "queue_enabled",
     "update_enabled",
@@ -1125,7 +1372,14 @@ const BOOL_SETTINGS: &[&str] = &[
     "smtp_tls",
     "reg_email_enabled",
 ];
-const FLOAT_SETTINGS: &[&str] = &["sign_min", "sign_max", "score_weight_cost", "score_weight_speed", "score_weight_availability", "score_weight_priority"];
+const FLOAT_SETTINGS: &[&str] = &[
+    "sign_min",
+    "sign_max",
+    "score_weight_cost",
+    "score_weight_speed",
+    "score_weight_availability",
+    "score_weight_priority",
+];
 
 fn cfg_without_secrets(cfg: &Value) -> Value {
     let mut c = cfg.clone();
@@ -1139,14 +1393,11 @@ fn cfg_without_secrets(cfg: &Value) -> Value {
         o.remove("auto_price");
         o.remove("verify_tls");
         o.remove("allow_private_upstreams");
-        o.remove("client01_attest_secret");
-        o.insert(
-            "client01_attest_secret_set".into(),
-            Value::Bool(crate::client01::secret_set(cfg)),
-        );
         o.insert(
             "auto_routes".into(),
-            Value::from(crate::routing::routes_json(&crate::routing::auto_routes(cfg))),
+            Value::from(crate::routing::routes_json(&crate::routing::auto_routes(
+                cfg,
+            ))),
         );
     }
     c
@@ -1213,12 +1464,17 @@ fn model_limits_remove(text: &str, keys: &[String]) -> String {
 
 fn upstream_alias_rows(db: &Value) -> Vec<Value> {
     let cfg = db.get("config").cloned().unwrap_or(json!({}));
-    let global_hide = cfg.get("hide_mapped_names").map(util::truthy).unwrap_or(true);
+    let global_hide = cfg
+        .get("hide_mapped_names")
+        .map(util::truthy)
+        .unwrap_or(true);
     let transparent = crate::upstreams::transparent_upstream(&cfg);
     let limits = crate::upstreams::parse_model_limits(&cfg);
     let catalog = db.get("upstream_catalog").cloned().unwrap_or(json!({}));
     let mut rows: Vec<Value> = Vec::new();
-    let Some(ups) = db.get("upstreams").and_then(|x| x.as_array()) else { return rows };
+    let Some(ups) = db.get("upstreams").and_then(|x| x.as_array()) else {
+        return rows;
+    };
     for u in ups {
         if !u.get("enabled").is_some_and(|x| util::truthy(x)) {
             continue;
@@ -1228,15 +1484,33 @@ fn upstream_alias_rows(db: &Value) -> Vec<Value> {
         let models_list: Vec<String> = u
             .get("models")
             .and_then(|m| m.as_array())
-            .map(|a| a.iter().map(|m| util::str_or(Some(m), "")).filter(|m| !m.is_empty()).collect())
+            .map(|a| {
+                a.iter()
+                    .map(|m| util::str_or(Some(m), ""))
+                    .filter(|m| !m.is_empty())
+                    .collect()
+            })
             .unwrap_or_default();
-        let map = u.get("model_map").and_then(|m| m.as_object()).cloned().unwrap_or_default();
-        let prices = u.get("prices").and_then(|m| m.as_object()).cloned().unwrap_or_default();
+        let map = u
+            .get("model_map")
+            .and_then(|m| m.as_object())
+            .cloned()
+            .unwrap_or_default();
+        let prices = u
+            .get("prices")
+            .and_then(|m| m.as_object())
+            .cloned()
+            .unwrap_or_default();
         let cat_models: Vec<String> = catalog
             .get(&uid)
             .and_then(|c| c.get("models"))
             .and_then(|m| m.as_array())
-            .map(|a| a.iter().map(|m| util::str_or(Some(m), "")).filter(|m| !m.is_empty()).collect())
+            .map(|a| {
+                a.iter()
+                    .map(|m| util::str_or(Some(m), ""))
+                    .filter(|m| !m.is_empty())
+                    .collect()
+            })
             .unwrap_or_default();
         // 上游真名集合 = 映射目标 ∪ 上游目录 ∪ 清单里手列的真名（不是任何别名）
         let mut ups_names: Vec<String> = Vec::new();
@@ -1278,11 +1552,19 @@ fn upstream_alias_rows(db: &Value) -> Vec<Value> {
             }
             let exposed = models_list.iter().any(|m| m == upstream)
                 || (!alias.is_empty() && models_list.iter().any(|m| m == &alias));
-            let client = if alias.is_empty() { upstream.clone() } else { alias.clone() };
-            let meta = limits.get(&client.to_lowercase()).copied().unwrap_or_default();
+            let client = if alias.is_empty() {
+                upstream.clone()
+            } else {
+                alias.clone()
+            };
+            let meta = limits
+                .get(&client.to_lowercase())
+                .copied()
+                .unwrap_or_default();
             let (ctx, out, tps) = (meta.ctx, meta.out, meta.tps);
-            let routable = crate::upstreams::channel_serves_model(u, &client, global_hide, transparent)
-                || models_list.iter().any(|m| m == upstream);
+            let routable =
+                crate::upstreams::channel_serves_model(u, &client, global_hide, transparent)
+                    || models_list.iter().any(|m| m == upstream);
             let price = prices.get(&client).cloned().unwrap_or(json!(0));
             let recent = recent_flags(db, &format!("{}{}{}", uid, '\u{0}', client));
             rows.push(json!({
@@ -1301,7 +1583,11 @@ fn upstream_alias_rows(db: &Value) -> Vec<Value> {
 /// 结构（名字/成员数/字符集/重名/嵌套）+ 链名不得遮蔽已接入的模型名。
 pub fn validate_model_chains(db: &Value, text: &str) -> Result<(), String> {
     let mut taken: Vec<String> = Vec::new();
-    for u in db.get("upstreams").and_then(|x| x.as_array()).unwrap_or(&vec![]) {
+    for u in db
+        .get("upstreams")
+        .and_then(|x| x.as_array())
+        .unwrap_or(&vec![])
+    {
         if let Some(ms) = u.get("models").and_then(|m| m.as_array()) {
             for m in ms {
                 let n = util::str_or(Some(m), "");
@@ -1333,7 +1619,11 @@ pub fn validate_model_chains(db: &Value, text: &str) -> Result<(), String> {
             return Err(format!("模型路由第 {} 行缺少「=」", idx + 1));
         };
         let name = line[..eq].trim().to_string();
-        let tag = if name.is_empty() { format!("第 {} 行", idx + 1) } else { name.clone() };
+        let tag = if name.is_empty() {
+            format!("第 {} 行", idx + 1)
+        } else {
+            name.clone()
+        };
         if name.is_empty() {
             return Err(format!("模型路由{}：路由名不能为空", tag));
         }
@@ -1344,7 +1634,10 @@ pub fn validate_model_chains(db: &Value, text: &str) -> Result<(), String> {
             return Err(format!("模型路由{}：路由名重复", tag));
         }
         if taken.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
-            return Err(format!("模型路由{}：与已接入的模型/别名/Auto 路由重名，会遮蔽原模型", tag));
+            return Err(format!(
+                "模型路由{}：与已接入的模型/别名/Auto 路由重名，会遮蔽原模型",
+                tag
+            ));
         }
         seen.push(name);
         let mut rest = line[eq + 1..].trim().to_string();
@@ -1364,10 +1657,17 @@ pub fn validate_model_chains(db: &Value, text: &str) -> Result<(), String> {
         }
         for mem in &members {
             if mem.chars().count() > 160 || mem.contains(['=', '|', '#']) {
-                return Err(format!("模型路由{}：成员 {} 含非法字符或过长", tag, util::char_prefix(mem, 40)));
+                return Err(format!(
+                    "模型路由{}：成员 {} 含非法字符或过长",
+                    tag,
+                    util::char_prefix(mem, 40)
+                ));
             }
             if seen.contains(mem) {
-                return Err(format!("模型路由{}：成员 {} 是路由名，不支持嵌套", tag, mem));
+                return Err(format!(
+                    "模型路由{}：成员 {} 是路由名，不支持嵌套",
+                    tag, mem
+                ));
             }
         }
     }
@@ -1394,7 +1694,11 @@ pub async fn upstream_model_op(headers: &HeaderMap, body: Bytes) -> Response {
         return e;
     }
     let Ok(body) = serde_json::from_slice::<Value>(&body) else {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "请求体格式错误"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "请求体格式错误"}})),
+        )
+            .into_response();
     };
     let ch_id = util::str_or(body.get("channel_id"), "");
     let upstream = util::str_or(body.get("upstream"), "").trim().to_string();
@@ -1405,15 +1709,30 @@ pub async fn upstream_model_op(headers: &HeaderMap, body: Bytes) -> Response {
     // 价格可选：不传 = 不动现有定价（批量标注场景只发 ctx/out/tps）
     let price_req = body.get("price").cloned();
     if ch_id.is_empty() || upstream.is_empty() || upstream.chars().count() > 160 {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "参数缺失或模型名过长"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "参数缺失或模型名过长"}})),
+        )
+            .into_response();
     }
-    if alias.chars().count() > 160 || alias.chars().any(char::is_control) || upstream.chars().any(char::is_control) {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "别名含非法字符"}}))).into_response();
+    if alias.chars().count() > 160
+        || alias.chars().any(char::is_control)
+        || upstream.chars().any(char::is_control)
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "别名含非法字符"}})),
+        )
+            .into_response();
     }
     // 渠道表单把 model_map/models 按文本（= > , ）往返编辑，这些字符进别名
     // 会在下一次表单保存时把配置撕碎
     if alias.contains(['=', '>', '|', ',', '#']) {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "别名不能包含 = > | , # 字符"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "别名不能包含 = > | , # 字符"}})),
+        )
+            .into_response();
     }
     if !alias.is_empty() {
         let cfg = store().load().get("config").cloned().unwrap_or(json!({}));
@@ -1421,18 +1740,34 @@ pub async fn upstream_model_op(headers: &HeaderMap, body: Bytes) -> Response {
             .iter()
             .any(|c| c.name == alias)
         {
-            return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "别名与模型路由重名，会让其中一个不可达"}}))).into_response();
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({"error": {"message": "别名与模型路由重名，会让其中一个不可达"}})),
+            )
+                .into_response();
         }
     }
     if ctx < 0 || out < 0 || ctx > 100_000_000 || out > 100_000_000 {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "上限数值非法"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "上限数值非法"}})),
+        )
+            .into_response();
     }
     if tps < 0 || tps > 1_000_000 {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "速度数值非法"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "速度数值非法"}})),
+        )
+            .into_response();
     }
     if let Some(price) = &price_req {
         if crate::billing::validate(price).is_err() {
-            return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "价格数值非法"}}))).into_response();
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({"error": {"message": "价格数值非法"}})),
+            )
+                .into_response();
         }
     }
     let mut err: Option<String> = None;
@@ -1440,18 +1775,29 @@ pub async fn upstream_model_op(headers: &HeaderMap, body: Bytes) -> Response {
         let Some(u) = db
             .get_mut("upstreams")
             .and_then(|x| x.as_array_mut())
-            .and_then(|a| a.iter_mut().find(|u| util::str_or(u.get("id"), "") == ch_id))
+            .and_then(|a| {
+                a.iter_mut()
+                    .find(|u| util::str_or(u.get("id"), "") == ch_id)
+            })
         else {
             err = Some("渠道不存在".into());
             return;
         };
-        let models_list = u.get("models").and_then(|m| m.as_array()).cloned().unwrap_or_default();
+        let models_list = u
+            .get("models")
+            .and_then(|m| m.as_array())
+            .cloned()
+            .unwrap_or_default();
         let mut new_models: Vec<String> = models_list
             .iter()
             .map(|m| util::str_or(Some(m), ""))
             .filter(|m| !m.is_empty())
             .collect();
-        let mut map = u.get("model_map").and_then(|m| m.as_object()).cloned().unwrap_or_default();
+        let mut map = u
+            .get("model_map")
+            .and_then(|m| m.as_object())
+            .cloned()
+            .unwrap_or_default();
         // 旧别名 = 当前指向该上游名的所有映射键
         let old_aliases: Vec<String> = map
             .iter()
@@ -1477,12 +1823,19 @@ pub async fn upstream_model_op(headers: &HeaderMap, body: Bytes) -> Response {
             }
         }
         if let Some(o) = u.as_object_mut() {
-            o.insert("models".into(), Value::Array(new_models.into_iter().map(Value::from).collect()));
+            o.insert(
+                "models".into(),
+                Value::Array(new_models.into_iter().map(Value::from).collect()),
+            );
             o.insert("model_map".into(), Value::Object(map));
         }
         // 价格生命周期：改名/取消接入时旧名字的定价一并清理，避免
         // 「模型都没了还在列表里留着价格」；请求带 price 时再写新价
-        let client = if alias.is_empty() { upstream.clone() } else { alias.clone() };
+        let client = if alias.is_empty() {
+            upstream.clone()
+        } else {
+            alias.clone()
+        };
         let mut stale_names: Vec<String> = old_aliases.clone();
         if models_list.iter().any(|m| m == &upstream) {
             stale_names.push(upstream.clone());
@@ -1519,7 +1872,11 @@ pub async fn upstream_model_op(headers: &HeaderMap, body: Bytes) -> Response {
         }
     });
     if let Some(e) = err {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": e}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": e}})),
+        )
+            .into_response();
     }
     store().flush();
     crate::proxy::invalidate_cfg_cache();
@@ -1539,14 +1896,26 @@ pub async fn upstream_probe(headers: &HeaderMap, body: Bytes) -> Response {
         return e;
     }
     let Ok(body) = serde_json::from_slice::<Value>(&body) else {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "请求体格式错误"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "请求体格式错误"}})),
+        )
+            .into_response();
     };
     let raw = util::str_or(body.get("base"), "").trim().to_string();
     if raw.is_empty() {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "先填写 Base URL"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "先填写 Base URL"}})),
+        )
+            .into_response();
     }
     let Ok(url) = reqwest::Url::parse(&raw) else {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "Base URL 不是有效地址"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "Base URL 不是有效地址"}})),
+        )
+            .into_response();
     };
     let mut candidates: Vec<String> = Vec::new();
     let mut push = |v: String| {
@@ -1623,7 +1992,9 @@ pub async fn upstream_probe(headers: &HeaderMap, body: Bytes) -> Response {
         }
     }
     if let Some((base, status, ms)) = best {
-        json_resp(json!({"ok": (200..300).contains(&status), "base": base, "status": status, "ms": ms, "tried": tried}))
+        json_resp(
+            json!({"ok": (200..300).contains(&status), "base": base, "status": status, "ms": ms, "tried": tried}),
+        )
     } else {
         json_resp(json!({"ok": false, "base": "", "tried": tried}))
     }
@@ -1635,12 +2006,20 @@ pub async fn upstream_model_test(headers: &HeaderMap, body: Bytes) -> Response {
         return e;
     }
     let Ok(body) = serde_json::from_slice::<Value>(&body) else {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "请求体格式错误"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "请求体格式错误"}})),
+        )
+            .into_response();
     };
     let ch_id = util::str_or(body.get("channel_id"), "");
     let model = util::str_or(body.get("model"), "").trim().to_string();
     if ch_id.is_empty() || model.is_empty() {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "缺少渠道或模型"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "缺少渠道或模型"}})),
+        )
+            .into_response();
     }
     let (base, apikey, auth_mode, endpoint) = {
         let db = store().load();
@@ -1650,7 +2029,11 @@ pub async fn upstream_model_test(headers: &HeaderMap, body: Bytes) -> Response {
             .and_then(|a| a.iter().find(|u| util::str_or(u.get("id"), "") == ch_id))
             .cloned()
         else {
-            return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "渠道不存在"}}))).into_response();
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({"error": {"message": "渠道不存在"}})),
+            )
+                .into_response();
         };
         let key = db
             .get("keys")
@@ -1664,19 +2047,33 @@ pub async fn upstream_model_test(headers: &HeaderMap, body: Bytes) -> Response {
             .map(|k| util::str_or(k.get("apikey"), ""))
             .unwrap_or_default();
         (
-            util::str_or(u.get("base"), "").trim_end_matches('/').to_string(),
+            util::str_or(u.get("base"), "")
+                .trim_end_matches('/')
+                .to_string(),
             key,
             util::str_or(u.get("auth_mode"), "auto"),
             util::str_or(u.get("api_endpoint"), "auto"),
         )
     };
     if base.is_empty() {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "渠道缺少 Base URL"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "渠道缺少 Base URL"}})),
+        )
+            .into_response();
     }
     if apikey.is_empty() {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "渠道没有可用账号"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "渠道没有可用账号"}})),
+        )
+            .into_response();
     }
-    let ep = if endpoint == "auto" { "chat/completions" } else { endpoint.as_str() };
+    let ep = if endpoint == "auto" {
+        "chat/completions"
+    } else {
+        endpoint.as_str()
+    };
     let (url, payload) = match ep {
         "responses" => (
             format!("{base}/responses"),
@@ -1696,7 +2093,10 @@ pub async fn upstream_model_test(headers: &HeaderMap, body: Bytes) -> Response {
         ),
     };
     let client = get_http(10);
-    let mut req = client.post(&url).timeout(std::time::Duration::from_secs(30)).json(&payload);
+    let mut req = client
+        .post(&url)
+        .timeout(std::time::Duration::from_secs(30))
+        .json(&payload);
     req = if auth_mode == "x-api-key" || (auth_mode == "auto" && ep == "messages") {
         req.header("x-api-key", &apikey)
     } else {
@@ -1727,7 +2127,11 @@ pub async fn upstream_models_fetch(headers: &HeaderMap, body: Bytes) -> Response
         return e;
     }
     let Ok(body) = serde_json::from_slice::<Value>(&body) else {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "请求体格式错误"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "请求体格式错误"}})),
+        )
+            .into_response();
     };
     let ch_id = util::str_or(body.get("channel_id"), "");
     let (base, apikey, auth_mode) = {
@@ -1738,14 +2142,20 @@ pub async fn upstream_models_fetch(headers: &HeaderMap, body: Bytes) -> Response
             .and_then(|a| a.iter().find(|u| util::str_or(u.get("id"), "") == ch_id))
             .cloned()
         else {
-            return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "渠道不存在"}}))).into_response();
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({"error": {"message": "渠道不存在"}})),
+            )
+                .into_response();
         };
         let key = db
             .get("keys")
             .and_then(|x| x.as_array())
             .and_then(|a| {
-                a.iter()
-                    .find(|k| util::str_or(k.get("upstream_id"), "") == ch_id && k.get("enabled").is_some_and(util::truthy))
+                a.iter().find(|k| {
+                    util::str_or(k.get("upstream_id"), "") == ch_id
+                        && k.get("enabled").is_some_and(util::truthy)
+                })
             })
             .map(|k| util::str_or(k.get("apikey"), ""))
             .unwrap_or_default();
@@ -1753,10 +2163,20 @@ pub async fn upstream_models_fetch(headers: &HeaderMap, body: Bytes) -> Response
         (util::str_or(u.get("base"), ""), key, mode)
     };
     if base.is_empty() {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "渠道缺少 Base URL"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "渠道缺少 Base URL"}})),
+        )
+            .into_response();
     }
     if apikey.is_empty() {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "这个渠道还没有可用账号，先到「账号池」导入再拉取"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(
+                json!({"error": {"message": "这个渠道还没有可用账号，先到「账号池」导入再拉取"}}),
+            ),
+        )
+            .into_response();
     }
     let url = format!("{}/models", base.trim_end_matches('/'));
     let client = crate::webhttp::get_http(10);
@@ -1769,38 +2189,73 @@ pub async fn upstream_models_fetch(headers: &HeaderMap, body: Bytes) -> Response
     let resp = match req.send().await {
         Ok(r) => r,
         Err(e) => {
-            return (StatusCode::BAD_GATEWAY, axum::Json(json!({"error": {"message": format!("上游不可达: {e}")}}))).into_response();
+            return (
+                StatusCode::BAD_GATEWAY,
+                axum::Json(json!({"error": {"message": format!("上游不可达: {e}")}})),
+            )
+                .into_response();
         }
     };
     let status = resp.status().as_u16();
     let Ok(text) = resp.text().await else {
-        return (StatusCode::BAD_GATEWAY, axum::Json(json!({"error": {"message": "上游响应读取失败"}}))).into_response();
+        return (
+            StatusCode::BAD_GATEWAY,
+            axum::Json(json!({"error": {"message": "上游响应读取失败"}})),
+        )
+            .into_response();
     };
     if !(200..300).contains(&status) {
         let snippet: String = text.chars().take(160).collect();
-        return (StatusCode::BAD_GATEWAY, axum::Json(json!({"error": {"message": format!("上游返回 HTTP {status}: {snippet}")}}))).into_response();
+        return (
+            StatusCode::BAD_GATEWAY,
+            axum::Json(json!({"error": {"message": format!("上游返回 HTTP {status}: {snippet}")}})),
+        )
+            .into_response();
     }
     let Ok(v) = serde_json::from_slice::<Value>(text.as_bytes()) else {
-        return (StatusCode::BAD_GATEWAY, axum::Json(json!({"error": {"message": "上游响应不是 JSON"}}))).into_response();
+        return (
+            StatusCode::BAD_GATEWAY,
+            axum::Json(json!({"error": {"message": "上游响应不是 JSON"}})),
+        )
+            .into_response();
     };
     let mut models: Vec<String> = Vec::new();
-    if let Some(data) = v.get("data").or_else(|| v.get("models")).and_then(|d| d.as_array()) {
+    if let Some(data) = v
+        .get("data")
+        .or_else(|| v.get("models"))
+        .and_then(|d| d.as_array())
+    {
         for m in data {
             let id = util::str_or(m.get("id"), "");
-            if !id.is_empty() && id.chars().count() <= 160 && !models.contains(&id) && models.len() < 800 {
+            if !id.is_empty()
+                && id.chars().count() <= 160
+                && !models.contains(&id)
+                && models.len() < 800
+            {
                 models.push(id);
             }
         }
     }
     if models.is_empty() {
-        return (StatusCode::BAD_GATEWAY, axum::Json(json!({"error": {"message": "上游未返回任何模型"}}))).into_response();
+        return (
+            StatusCode::BAD_GATEWAY,
+            axum::Json(json!({"error": {"message": "上游未返回任何模型"}})),
+        )
+            .into_response();
     }
     models.sort();
     let n = models.len();
     store().update(|db| {
-        let cat = db.as_object_mut().unwrap().entry("upstream_catalog".to_string()).or_insert_with(|| json!({}));
+        let cat = db
+            .as_object_mut()
+            .unwrap()
+            .entry("upstream_catalog".to_string())
+            .or_insert_with(|| json!({}));
         if let Some(o) = cat.as_object_mut() {
-            o.insert(ch_id.clone(), json!({"models": models, "fetched_at": util::now_i()}));
+            o.insert(
+                ch_id.clone(),
+                json!({"models": models, "fetched_at": util::now_i()}),
+            );
         }
     });
     store().flush();
@@ -1817,7 +2272,12 @@ pub async fn routable_models(headers: &HeaderMap) -> Response {
 
 fn model_alias_names(db: &Value) -> Vec<String> {
     let mut out = Vec::new();
-    for u in db.get("upstreams").and_then(Value::as_array).into_iter().flatten() {
+    for u in db
+        .get("upstreams")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         if let Some(models) = u.get("models").and_then(Value::as_array) {
             for m in models {
                 let name = util::str_or(Some(m), "");
@@ -1873,7 +2333,9 @@ fn validate_auto_routes(db: &Value, raw: &str, chains_text: Option<&str>) -> Res
         let obj = item.as_object().ok_or_else(|| format!("{tag}格式错误"))?;
         let name = obj.get("name").and_then(Value::as_str).unwrap_or("").trim();
         if !crate::routing::valid_name(name) {
-            return Err(format!("{tag}的名称只能含字母、数字、点、下划线、连字符，最长 64"));
+            return Err(format!(
+                "{tag}的名称只能含字母、数字、点、下划线、连字符，最长 64"
+            ));
         }
         if names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
             return Err(format!("{tag}的名称重复"));
@@ -1895,7 +2357,11 @@ fn validate_auto_routes(db: &Value, raw: &str, chains_text: Option<&str>) -> Res
         for (j, rule) in rules.iter().enumerate() {
             let rtag = format!("{tag}第 {} 条规则", j + 1);
             let robj = rule.as_object().ok_or_else(|| format!("{rtag}格式错误"))?;
-            let target = robj.get("target").and_then(Value::as_str).unwrap_or("").trim();
+            let target = robj
+                .get("target")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
             if target.is_empty() || target.chars().count() > 160 {
                 return Err(format!("{rtag}的目标不能为空且不超过 160 字符"));
             }
@@ -1907,7 +2373,9 @@ fn validate_auto_routes(db: &Value, raw: &str, chains_text: Option<&str>) -> Res
                 return Err(format!("{rtag}的图片条件只能是 any/yes/no"));
             }
             if let Some(keywords) = robj.get("keywords") {
-                let arr = keywords.as_array().ok_or_else(|| format!("{rtag}的关键词必须是数组"))?;
+                let arr = keywords
+                    .as_array()
+                    .ok_or_else(|| format!("{rtag}的关键词必须是数组"))?;
                 if arr.len() > 30 {
                     return Err(format!("{rtag}最多 30 个关键词"));
                 }
@@ -1946,29 +2414,37 @@ fn validate_auto_routes(db: &Value, raw: &str, chains_text: Option<&str>) -> Res
 }
 
 fn validate_sign_settings(current: &Value, incoming: &Value) -> Result<(), String> {
-    if incoming.get("sign_min").is_none() && incoming.get("sign_max").is_none() { return Ok(()); }
-    let read = |key:&str,default:f64| {
-        let raw=incoming.get(key).or_else(|| current.get(key));
-        let n=util::f64_or(raw,default);
-        if !(0.000001..=1000.0).contains(&n) { return Err("签到金额须在 0.000001 至 1000 元之间".to_string()); }
+    if incoming.get("sign_min").is_none() && incoming.get("sign_max").is_none() {
+        return Ok(());
+    }
+    let read = |key: &str, default: f64| {
+        let raw = incoming.get(key).or_else(|| current.get(key));
+        let n = util::f64_or(raw, default);
+        if !(0.000001..=1000.0).contains(&n) {
+            return Err("签到金额须在 0.000001 至 1000 元之间".to_string());
+        }
         Ok(util::round6(n))
     };
-    let min=read("sign_min",0.001)?;
-    let max=read("sign_max",0.01)?;
+    let min = read("sign_min", 0.001)?;
+    let max = read("sign_max", 0.01)?;
     // 显式无效值不能被当作缺省配置接受。
-    for key in ["sign_min","sign_max"] {
-        if let Some(raw)=incoming.get(key) {
-            if util::f64_or(Some(raw),-1.0) < 0.000001 || raw.is_boolean() {
+    for key in ["sign_min", "sign_max"] {
+        if let Some(raw) = incoming.get(key) {
+            if util::f64_or(Some(raw), -1.0) < 0.000001 || raw.is_boolean() {
                 return Err("签到金额格式错误".into());
             }
         }
     }
-    if min > max { return Err("签到最小金额不能大于最大金额".into()); }
+    if min > max {
+        return Err("签到最小金额不能大于最大金额".into());
+    }
     Ok(())
 }
 
 fn apply_settings(db: &mut Value, incoming: &Value, applied: &mut i64) {
-    let Some(cfg) = db.get_mut("config").and_then(|c| c.as_object_mut()) else { return };
+    let Some(cfg) = db.get_mut("config").and_then(|c| c.as_object_mut()) else {
+        return;
+    };
     cfg.remove("verify_tls");
     cfg.remove("allow_private_upstreams");
     for k in INT_SETTINGS {
@@ -2059,7 +2535,10 @@ fn apply_settings(db: &mut Value, incoming: &Value, applied: &mut i64) {
     }
     let base = util::str_or(cfg.get("upstream_base"), "");
     if !base.is_empty() && !base.starts_with("http") {
-        cfg.insert("upstream_base".into(), Value::from("https://integrate.api.nvidia.com/v1"));
+        cfg.insert(
+            "upstream_base".into(),
+            Value::from("https://integrate.api.nvidia.com/v1"),
+        );
     }
 }
 
@@ -2068,37 +2547,38 @@ pub async fn settings_save(headers: &HeaderMap, body: Bytes) -> Response {
         return e;
     }
     let Some(body) = json_dict(&body) else {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "请求体格式错误"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "请求体格式错误"}})),
+        )
+            .into_response();
     };
     let incoming = body.get("config").cloned().unwrap_or(json!({}));
     // 模型路由：保存前校验结构，链名遮蔽现有模型/嵌套在这里就拦下
     if let Some(chains_text) = incoming.get("model_chains").and_then(|v| v.as_str()) {
         if let Err(e) = validate_model_chains(&store().load(), chains_text) {
-            return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": e}}))).into_response();
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({"error": {"message": e}})),
+            )
+                .into_response();
         }
     }
     if let Some(raw) = incoming.get("auto_routes").and_then(|v| v.as_str()) {
         let chains = incoming.get("model_chains").and_then(Value::as_str);
         if let Err(e) = validate_auto_routes(&store().load(), raw, chains) {
-            return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": e}}))).into_response();
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({"error": {"message": e}})),
+            )
+                .into_response();
         }
     }
-    // 设备登录接入配置：公网入口只收纯 HTTPS 源，可信代理解析为 IP
+    // 公开访问地址只收纯 HTTPS 源
     if let Some(v) = incoming.get("public_origin").and_then(|x| x.as_str()) {
         let t = v.trim();
-        if !t.is_empty() && crate::device::origin_allowed(t).is_none() {
+        if !t.is_empty() && crate::webhttp::origin_allowed(t).is_none() {
             return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "公网入口必须是纯 HTTPS 源（本地联调可用 http://127.0.0.1:端口），不能带路径、参数或凭据"}}))).into_response();
-        }
-    }
-    if let Some(v) = incoming.get("trusted_proxies").and_then(|x| x.as_str()) {
-        // `*` = 信任全部来源（需确保网关只能经反代访问且反代覆盖转发头）
-        let bad: Vec<&str> = v
-            .split(',')
-            .map(str::trim)
-            .filter(|x| !x.is_empty() && *x != "*" && x.parse::<std::net::IpAddr>().is_err())
-            .collect();
-        if !bad.is_empty() {
-            return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": format!("可信代理必须是 IP 地址：{}", bad.join(", "))}}))).into_response();
         }
     }
     // 邮箱注册正则：保存前校验可编译，避免线上写出永远匹配失败的规则
@@ -2114,10 +2594,12 @@ pub async fn settings_save(headers: &HeaderMap, body: Bytes) -> Response {
             }
         }
     }
-    let mut validation_error=None;
+    let mut validation_error = None;
     store().update(|db| {
-        if let Err(e)=validate_sign_settings(db.get("config").unwrap_or(&Value::Null),&incoming) {
-            validation_error=Some(e);return;
+        if let Err(e) = validate_sign_settings(db.get("config").unwrap_or(&Value::Null), &incoming)
+        {
+            validation_error = Some(e);
+            return;
         }
         let mut applied = 0;
         apply_settings(db, &incoming, &mut applied);
@@ -2131,8 +2613,12 @@ pub async fn settings_save(headers: &HeaderMap, body: Bytes) -> Response {
             logs.truncate(cap.max(0) as usize);
         }
     });
-    if let Some(message)=validation_error {
-        return (StatusCode::BAD_REQUEST,axum::Json(json!({"error":{"message":message}}))).into_response();
+    if let Some(message) = validation_error {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error":{"message":message}})),
+        )
+            .into_response();
     }
     store().flush();
     proxy::invalidate_cfg_cache();
@@ -2145,7 +2631,11 @@ pub async fn password_change(headers: &HeaderMap, body: Bytes) -> Response {
         return e;
     }
     let Some(body) = json_dict(&body) else {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "请求体格式错误"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "请求体格式错误"}})),
+        )
+            .into_response();
     };
     let cfg = store().load();
     let cfg = cfg.get("config").cloned().unwrap_or(json!({}));
@@ -2153,15 +2643,26 @@ pub async fn password_change(headers: &HeaderMap, body: Bytes) -> Response {
         &util::str_or(body.get("old"), ""),
         &util::str_or(cfg.get("admin_password_hash"), ""),
     ) {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "当前密码错误"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "当前密码错误"}})),
+        )
+            .into_response();
     }
     let new_pw = util::str_or(body.get("new"), "");
     if new_pw.chars().count() < 6 {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "新密码至少 6 位"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "新密码至少 6 位"}})),
+        )
+            .into_response();
     }
     store().update(|db| {
         if let Some(cfg) = db.get_mut("config").and_then(|c| c.as_object_mut()) {
-            cfg.insert("admin_password_hash".into(), Value::from(hash_password(&new_pw)));
+            cfg.insert(
+                "admin_password_hash".into(),
+                Value::from(hash_password(&new_pw)),
+            );
             // 轮换会话密钥：改密前的所有登录会话全部失效
             cfg.insert("session_secret".into(), Value::from(util::rand_hex(24)));
             cfg.remove("admin_revoked_sessions");
@@ -2208,17 +2709,31 @@ fn routing_graph(db: &Value) -> Value {
     if let Some(ups) = db.get("upstreams").and_then(Value::as_array) {
         for up in ups {
             let id = util::str_or(up.get("id"), "");
-            if id.is_empty() { continue; }
+            if id.is_empty() {
+                continue;
+            }
             nodes.push(json!({"id": format!("up:{}", id), "type": "upstream", "label": util::str_or(up.get("name"), &id), "enabled": up.get("enabled").map(util::truthy).unwrap_or(false), "weight": util::int_or(up.get("weight"), 10)}));
-            let models = up.get("models").and_then(Value::as_array).cloned().unwrap_or_default();
+            let models = up
+                .get("models")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
             let map = up.get("model_map").and_then(Value::as_object);
             for m in models {
                 let name = util::str_or(Some(&m), "");
-                if name.is_empty() { continue; }
+                if name.is_empty() {
+                    continue;
+                }
                 model_names.insert(name.clone());
                 let mid = format!("model:{}", name);
-                if !nodes.iter().any(|n| n.get("id").and_then(Value::as_str) == Some(&mid)) {
-                    let meta = crate::upstreams::parse_model_limits(&cfg).get(&name.to_lowercase()).copied().unwrap_or_default();
+                if !nodes
+                    .iter()
+                    .any(|n| n.get("id").and_then(Value::as_str) == Some(&mid))
+                {
+                    let meta = crate::upstreams::parse_model_limits(&cfg)
+                        .get(&name.to_lowercase())
+                        .copied()
+                        .unwrap_or_default();
                     nodes.push(json!({"id": mid, "type": "model", "label": name, "ctx": meta.ctx, "out": meta.out, "tps": meta.tps}));
                 }
                 edges.push(json!({"id": format!("edge:{}:{}", id, name), "from": format!("up:{}", id), "to": format!("model:{}", name), "kind": "serves", "alias": map.and_then(|m| m.get(&name)).cloned().unwrap_or(Value::Null)}));
@@ -2231,7 +2746,10 @@ fn routing_graph(db: &Value) -> Value {
         nodes.push(json!({"id": id, "type": "chain", "label": chain.name, "rr": chain.rr, "sticky": chain.sticky}));
         for (i, member) in chain.members.iter().enumerate() {
             let mid = format!("model:{}", member);
-            if !nodes.iter().any(|n| n.get("id").and_then(Value::as_str) == Some(&mid)) {
+            if !nodes
+                .iter()
+                .any(|n| n.get("id").and_then(Value::as_str) == Some(&mid))
+            {
                 nodes.push(json!({"id": mid, "type": "model", "label": member, "ctx": 0, "out": 0, "tps": 0}));
             }
             edges.push(json!({"id": format!("edge:{}:{}", chain.name, i), "from": format!("chain:{}", chain.name), "to": format!("model:{}", member), "kind": "fallback", "order": i}));
@@ -2242,7 +2760,10 @@ fn routing_graph(db: &Value) -> Value {
         nodes.push(json!({"id": id, "type": "auto", "label": route.name, "price": route.price, "rules": route.rules.len()}));
         for (i, rule) in route.rules.iter().enumerate().filter(|(_, r)| r.enabled) {
             let mid = format!("model:{}", rule.target);
-            if !nodes.iter().any(|n| n.get("id").and_then(Value::as_str) == Some(&mid)) {
+            if !nodes
+                .iter()
+                .any(|n| n.get("id").and_then(Value::as_str) == Some(&mid))
+            {
                 nodes.push(json!({"id": mid, "type": "model", "label": rule.target, "ctx": 0, "out": 0, "tps": 0}));
             }
             edges.push(json!({"id": format!("edge:{}:{}", route.name, i), "from": format!("auto:{}", route.name), "to": mid, "kind": "rule", "order": i, "condition": {"image": rule.image.as_str(), "keywords": rule.keywords}}));
@@ -2250,10 +2771,18 @@ fn routing_graph(db: &Value) -> Value {
     }
     let layout = cfg.get("routing_graph_layout").and_then(Value::as_object);
     for node in &mut nodes {
-        if let Some(saved) = layout.and_then(|m| node.get("id").and_then(Value::as_str).and_then(|id| m.get(id))) {
+        if let Some(saved) = layout.and_then(|m| {
+            node.get("id")
+                .and_then(Value::as_str)
+                .and_then(|id| m.get(id))
+        }) {
             if let Some(o) = node.as_object_mut() {
-                if let Some(x) = saved.get("x").and_then(Value::as_f64) { o.insert("x".into(), json!(x)); }
-                if let Some(y) = saved.get("y").and_then(Value::as_f64) { o.insert("y".into(), json!(y)); }
+                if let Some(x) = saved.get("x").and_then(Value::as_f64) {
+                    o.insert("x".into(), json!(x));
+                }
+                if let Some(y) = saved.get("y").and_then(Value::as_f64) {
+                    o.insert("y".into(), json!(y));
+                }
             }
         }
     }
@@ -2261,20 +2790,38 @@ fn routing_graph(db: &Value) -> Value {
 }
 
 fn validate_routing_graph(graph: &Value, db: &Value) -> Result<(), String> {
-    let nodes = graph.get("nodes").and_then(Value::as_array).ok_or("nodes 必须是数组")?;
-    let edges = graph.get("edges").and_then(Value::as_array).ok_or("edges 必须是数组")?;
-    if nodes.len() > 2000 || edges.len() > 5000 { return Err("路由图规模超出限制".into()); }
+    let nodes = graph
+        .get("nodes")
+        .and_then(Value::as_array)
+        .ok_or("nodes 必须是数组")?;
+    let edges = graph
+        .get("edges")
+        .and_then(Value::as_array)
+        .ok_or("edges 必须是数组")?;
+    if nodes.len() > 2000 || edges.len() > 5000 {
+        return Err("路由图规模超出限制".into());
+    }
     let mut ids = std::collections::HashSet::new();
     for node in nodes {
-        let id = node.get("id").and_then(Value::as_str).ok_or("节点缺少 id")?;
-        let kind = node.get("type").and_then(Value::as_str).ok_or("节点缺少 type")?;
+        let id = node
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or("节点缺少 id")?;
+        let kind = node
+            .get("type")
+            .and_then(Value::as_str)
+            .ok_or("节点缺少 type")?;
         if id.len() > 240 || !["upstream", "model", "chain", "auto"].contains(&kind) {
             return Err(format!("节点类型或 ID 无效：{}", id));
         }
-        if !ids.insert(id) { return Err(format!("路由图节点 ID 重复：{}", id)); }
+        if !ids.insert(id) {
+            return Err(format!("路由图节点 ID 重复：{}", id));
+        }
         for axis in ["x", "y"] {
             if let Some(v) = node.get(axis) {
-                let n = v.as_f64().ok_or_else(|| format!("节点 {} 的 {} 必须是数字", id, axis))?;
+                let n = v
+                    .as_f64()
+                    .ok_or_else(|| format!("节点 {} 的 {} 必须是数字", id, axis))?;
                 if !n.is_finite() || !(0.0..=10000.0).contains(&n) {
                     return Err(format!("节点 {} 的 {} 超出范围", id, axis));
                 }
@@ -2284,27 +2831,56 @@ fn validate_routing_graph(graph: &Value, db: &Value) -> Result<(), String> {
     let mut edge_ids = std::collections::HashSet::new();
     for edge in edges {
         let edge_id = edge.get("id").and_then(Value::as_str).ok_or("边缺少 id")?;
-        let from = edge.get("from").and_then(Value::as_str).ok_or("边缺少 from")?;
+        let from = edge
+            .get("from")
+            .and_then(Value::as_str)
+            .ok_or("边缺少 from")?;
         let to = edge.get("to").and_then(Value::as_str).ok_or("边缺少 to")?;
-        if !edge_ids.insert(edge_id) { return Err(format!("路由图边 ID 重复：{}", edge_id)); }
-        if !ids.contains(from) || !ids.contains(to) { return Err(format!("边引用不存在的节点：{} -> {}", from, to)); }
+        if !edge_ids.insert(edge_id) {
+            return Err(format!("路由图边 ID 重复：{}", edge_id));
+        }
+        if !ids.contains(from) || !ids.contains(to) {
+            return Err(format!("边引用不存在的节点：{} -> {}", from, to));
+        }
     }
     let _ = db;
     Ok(())
 }
 
 pub async fn routing_graph_get(headers: &HeaderMap) -> Response {
-    if let Err(e) = require(headers, false) { return e; }
+    if let Err(e) = require(headers, false) {
+        return e;
+    }
     let db = store().load();
     json_resp(routing_graph(&db))
 }
 
 pub async fn routing_graph_save(headers: &HeaderMap, body: Bytes) -> Response {
-    if let Err(e) = require(headers, true) { return e; }
-    let Some(body) = json_dict(&body) else { return (StatusCode::BAD_REQUEST, axum::Json(json!({"error":{"message":"请求体格式错误"}}))).into_response(); };
-    let Some(graph) = body.get("graph") else { return (StatusCode::BAD_REQUEST, axum::Json(json!({"error":{"message":"缺少 graph"}}))).into_response(); };
+    if let Err(e) = require(headers, true) {
+        return e;
+    }
+    let Some(body) = json_dict(&body) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error":{"message":"请求体格式错误"}})),
+        )
+            .into_response();
+    };
+    let Some(graph) = body.get("graph") else {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error":{"message":"缺少 graph"}})),
+        )
+            .into_response();
+    };
     let db = store().load();
-    if let Err(e) = validate_routing_graph(graph, &db) { return (StatusCode::BAD_REQUEST, axum::Json(json!({"error":{"message":e}}))).into_response(); }
+    if let Err(e) = validate_routing_graph(graph, &db) {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error":{"message":e}})),
+        )
+            .into_response();
+    }
     // 图编辑器只保存布局与标注，业务配置仍由现有 upstream/chain/Auto 表单维护，避免破坏旧格式。
     store().update(|db| {
         if let Some(cfg) = db.get_mut("config").and_then(Value::as_object_mut) {
@@ -2316,7 +2892,10 @@ pub async fn routing_graph_save(headers: &HeaderMap, body: Bytes) -> Response {
                         node.get("x").and_then(Value::as_f64),
                         node.get("y").and_then(Value::as_f64),
                     ) {
-                        layout.insert(id.to_string(), json!({"x": x.clamp(0.0, 10000.0), "y": y.clamp(0.0, 10000.0)}));
+                        layout.insert(
+                            id.to_string(),
+                            json!({"x": x.clamp(0.0, 10000.0), "y": y.clamp(0.0, 10000.0)}),
+                        );
                     }
                 }
             }
@@ -2327,10 +2906,22 @@ pub async fn routing_graph_save(headers: &HeaderMap, body: Bytes) -> Response {
 }
 
 pub async fn routing_graph_validate(headers: &HeaderMap, body: Bytes) -> Response {
-    if let Err(e) = require(headers, false) { return e; }
-    let Some(body) = json_dict(&body) else { return (StatusCode::BAD_REQUEST, axum::Json(json!({"error":{"message":"请求体格式错误"}}))).into_response(); };
+    if let Err(e) = require(headers, false) {
+        return e;
+    }
+    let Some(body) = json_dict(&body) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error":{"message":"请求体格式错误"}})),
+        )
+            .into_response();
+    };
     let db = store().load();
-    match body.get("graph").ok_or_else(|| "缺少 graph".to_string()).and_then(|g| validate_routing_graph(g, &db)) {
+    match body
+        .get("graph")
+        .ok_or_else(|| "缺少 graph".to_string())
+        .and_then(|g| validate_routing_graph(g, &db))
+    {
         Ok(()) => json_resp(json!({"ok": true, "errors": []})),
         Err(e) => json_resp(json!({"ok": false, "errors": [e]})),
     }
@@ -2356,7 +2947,11 @@ pub async fn routing_weights_save(headers: &HeaderMap, body: Bytes) -> Response 
         return e;
     }
     let Some(body_v) = json_dict(&body) else {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "请求体格式错误"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "请求体格式错误"}})),
+        )
+            .into_response();
     };
 
     // 验证权重值：每个都在 0.0-1.0 之间
@@ -2370,27 +2965,60 @@ pub async fn routing_weights_save(headers: &HeaderMap, body: Bytes) -> Response 
 
     let cost = match validate_weight("cost") {
         Ok(v) => v,
-        Err(e) => return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": e}}))).into_response(),
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({"error": {"message": e}})),
+            )
+                .into_response()
+        }
     };
     let speed = match validate_weight("speed") {
         Ok(v) => v,
-        Err(e) => return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": e}}))).into_response(),
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({"error": {"message": e}})),
+            )
+                .into_response()
+        }
     };
     let availability = match validate_weight("availability") {
         Ok(v) => v,
-        Err(e) => return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": e}}))).into_response(),
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({"error": {"message": e}})),
+            )
+                .into_response()
+        }
     };
     let priority = match validate_weight("priority") {
         Ok(v) => v,
-        Err(e) => return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": e}}))).into_response(),
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({"error": {"message": e}})),
+            )
+                .into_response()
+        }
     };
 
     store().update(|db| {
         if let Some(cfg) = db.get_mut("config").and_then(|c| c.as_object_mut()) {
             cfg.insert("score_weight_cost".into(), Value::from(util::round6(cost)));
-            cfg.insert("score_weight_speed".into(), Value::from(util::round6(speed)));
-            cfg.insert("score_weight_availability".into(), Value::from(util::round6(availability)));
-            cfg.insert("score_weight_priority".into(), Value::from(util::round6(priority)));
+            cfg.insert(
+                "score_weight_speed".into(),
+                Value::from(util::round6(speed)),
+            );
+            cfg.insert(
+                "score_weight_availability".into(),
+                Value::from(util::round6(availability)),
+            );
+            cfg.insert(
+                "score_weight_priority".into(),
+                Value::from(util::round6(priority)),
+            );
         }
     });
 
@@ -2406,7 +3034,11 @@ pub async fn routing_scores(headers: &HeaderMap, query: Option<String>) -> Respo
     let model = query_get(&query, "model");
 
     if model.is_empty() {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "缺少 model 参数"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "缺少 model 参数"}})),
+        )
+            .into_response();
     }
 
     // 获取该模型的所有候选 upstream 及其评分
@@ -2424,20 +3056,42 @@ pub async fn routing_scores(headers: &HeaderMap, query: Option<String>) -> Respo
     let metrics = db.get("channel_metrics").cloned().unwrap_or(Value::Null);
     let mut prices = Vec::new();
     for pid in &cand {
-        let price = db.get("upstreams").and_then(Value::as_array).and_then(|ups| ups.iter().find(|u| util::str_or(u.get("id"), "") == *pid))
-            .and_then(|u| u.get("prices")).and_then(Value::as_object)
-            .and_then(|prices| prices.iter().find(|(name, _)| name.eq_ignore_ascii_case(&model)).map(|(_, value)| crate::billing::cost(value, 1_000_000, 1_000_000, 0)))
+        let price = db
+            .get("upstreams")
+            .and_then(Value::as_array)
+            .and_then(|ups| ups.iter().find(|u| util::str_or(u.get("id"), "") == *pid))
+            .and_then(|u| u.get("prices"))
+            .and_then(Value::as_object)
+            .and_then(|prices| {
+                prices
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(&model))
+                    .map(|(_, value)| crate::billing::cost(value, 1_000_000, 1_000_000, 0))
+            })
             .unwrap_or(0.0);
         prices.push((pid.clone(), price));
     }
-    let paid: Vec<f64> = prices.iter().map(|(_, p)| *p).filter(|p| *p > 0.0).collect();
+    let paid: Vec<f64> = prices
+        .iter()
+        .map(|(_, p)| *p)
+        .filter(|p| *p > 0.0)
+        .collect();
     let min_price = paid.iter().copied().fold(f64::INFINITY, f64::min);
     let max_price = paid.iter().copied().fold(0.0, f64::max);
     let span = (max_price - min_price).max(f64::EPSILON);
-    let max_speed = cand.iter().filter_map(|pid| metrics.get(format!("{}\u{0}{}", pid, model)).and_then(|m| {
-        let out = util::int_or(m.get("out"), 0); let ms = util::int_or(m.get("ms"), 0);
-        (out > 0 && ms > 0).then_some(out as f64 * 1000.0 / ms as f64)
-    })).fold(model_meta.map(|m| m.tps.max(1) as f64).unwrap_or(1.0), f64::max);
+    let max_speed = cand
+        .iter()
+        .filter_map(|pid| {
+            metrics.get(format!("{}\u{0}{}", pid, model)).and_then(|m| {
+                let out = util::int_or(m.get("out"), 0);
+                let ms = util::int_or(m.get("ms"), 0);
+                (out > 0 && ms > 0).then_some(out as f64 * 1000.0 / ms as f64)
+            })
+        })
+        .fold(
+            model_meta.map(|m| m.tps.max(1) as f64).unwrap_or(1.0),
+            f64::max,
+        );
 
     for pid in cand {
         // 计算各项评分
@@ -2473,11 +3127,19 @@ pub async fn routing_scores(headers: &HeaderMap, query: Option<String>) -> Respo
 
         let metric = metrics.get(format!("{}\u{0}{}", pid, model));
         let measured_speed = metric.and_then(|m| {
-            let out = util::int_or(m.get("out"), 0); let ms = util::int_or(m.get("ms"), 0);
+            let out = util::int_or(m.get("out"), 0);
+            let ms = util::int_or(m.get("ms"), 0);
             (out > 0 && ms > 0).then_some(out as f64 * 1000.0 / ms as f64)
         });
-        let speed = measured_speed.or_else(|| model_meta.map(|m| m.tps as f64)).map(|v| (v / max_speed).clamp(0.0, 1.0)).unwrap_or(0.5);
-        let raw_price = prices.iter().find(|(id, _)| id == &pid).map(|(_, p)| *p).unwrap_or(0.0);
+        let speed = measured_speed
+            .or_else(|| model_meta.map(|m| m.tps as f64))
+            .map(|v| (v / max_speed).clamp(0.0, 1.0))
+            .unwrap_or(0.5);
+        let raw_price = prices
+            .iter()
+            .find(|(id, _)| id == &pid)
+            .map(|(_, p)| *p)
+            .unwrap_or(0.0);
         let cost = if raw_price <= 0.0 {
             1.0
         } else if min_price.is_finite() {
@@ -2523,7 +3185,16 @@ pub async fn poolmap(headers: &HeaderMap) -> Response {
     let up_names: HashMap<String, String> = db
         .get("upstreams")
         .and_then(|u| u.as_array())
-        .map(|a| a.iter().map(|u| (util::str_or(u.get("id"), ""), util::str_or(u.get("name"), ""))).collect())
+        .map(|a| {
+            a.iter()
+                .map(|u| {
+                    (
+                        util::str_or(u.get("id"), ""),
+                        util::str_or(u.get("name"), ""),
+                    )
+                })
+                .collect()
+        })
         .unwrap_or_default();
     let mut groups: Vec<(String, Vec<Value>)> = Vec::new();
     if let Some(keys) = db.get("keys").and_then(|k| k.as_array()) {
@@ -2546,7 +3217,11 @@ pub async fn poolmap(headers: &HeaderMap) -> Response {
             } else if util::int_or(k.get("banned_until"), 0) > now {
                 (2, {
                     let r = util::str_or(k.get("ban_reason"), "");
-                    if r.is_empty() { "封禁".to_string() } else { r }
+                    if r.is_empty() {
+                        "封禁".to_string()
+                    } else {
+                        r
+                    }
                 })
             } else if util::int_or(k.get("cooldown_until"), 0) > now {
                 (1, "冷却中".to_string())
@@ -2584,7 +3259,11 @@ pub async fn tokens_list(headers: &HeaderMap) -> Response {
 
 fn list_arg(v: Option<&Value>) -> Vec<String> {
     let items: Vec<String> = match v {
-        Some(Value::String(s)) => s.replace('\n', ",").split(',').map(|x| x.to_string()).collect(),
+        Some(Value::String(s)) => s
+            .replace('\n', ",")
+            .split(',')
+            .map(|x| x.to_string())
+            .collect(),
         Some(Value::Array(a)) => a.iter().map(|x| util::str_or(Some(x), "")).collect(),
         _ => Vec::new(),
     };
@@ -2604,7 +3283,11 @@ pub async fn tokens_add(headers: &HeaderMap, body: Bytes) -> Response {
         return e;
     }
     let Some(body) = json_dict(&body) else {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "请求体格式错误"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "请求体格式错误"}})),
+        )
+            .into_response();
     };
     let mut t = util::str_or(body.get("t"), "").trim().to_string();
     let m = body.get("m").cloned().unwrap_or(Value::Null);
@@ -2612,10 +3295,18 @@ pub async fn tokens_add(headers: &HeaderMap, body: Bytes) -> Response {
         t = format!("sk-gw-{}", util::rand_hex(16));
     }
     if t.chars().count() < 8 || t.chars().count() > 200 {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "令牌长度需在 8-200 之间"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "令牌长度需在 8-200 之间"}})),
+        )
+            .into_response();
     }
     let raw_list: Vec<String> = match &m {
-        Value::String(s) => s.replace('，', ",").split(',').map(|x| x.trim().to_string()).collect(),
+        Value::String(s) => s
+            .replace('，', ",")
+            .split(',')
+            .map(|x| x.trim().to_string())
+            .collect(),
         Value::Array(a) => a.iter().map(|x| util::str_or(Some(x), "")).collect(),
         Value::Null => Vec::new(),
         other => vec![util::str_or(Some(other), "")],
@@ -2629,7 +3320,9 @@ pub async fn tokens_add(headers: &HeaderMap, body: Bytes) -> Response {
     }
     let mut dup = false;
     store().update(|db| {
-        let Some(cfg) = db.get_mut("config").and_then(|c| c.as_object_mut()) else { return };
+        let Some(cfg) = db.get_mut("config").and_then(|c| c.as_object_mut()) else {
+            return;
+        };
         let toks = cfg
             .entry("gateway_tokens".to_string())
             .or_insert_with(|| Value::Array(vec![]));
@@ -2650,7 +3343,11 @@ pub async fn tokens_add(headers: &HeaderMap, body: Bytes) -> Response {
     });
     store().flush();
     if dup {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "令牌已存在"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "令牌已存在"}})),
+        )
+            .into_response();
     }
     json_resp(json!({"ok": true, "token": t, "m": mlist}))
 }
@@ -2660,12 +3357,20 @@ pub async fn tokens_update(headers: &HeaderMap, body: Bytes) -> Response {
         return e;
     }
     let Some(body) = json_dict(&body) else {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "请求体格式错误"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "请求体格式错误"}})),
+        )
+            .into_response();
     };
     let t = util::str_or(body.get("t"), "");
     let m = body.get("m").cloned().unwrap_or(Value::Null);
     let raw_list: Vec<String> = match &m {
-        Value::String(s) => s.replace('，', ",").split(',').map(|x| x.trim().to_string()).collect(),
+        Value::String(s) => s
+            .replace('，', ",")
+            .split(',')
+            .map(|x| x.trim().to_string())
+            .collect(),
         Value::Array(a) => a.iter().map(|x| util::str_or(Some(x), "")).collect(),
         _ => Vec::new(),
     };
@@ -2699,7 +3404,11 @@ pub async fn tokens_update(headers: &HeaderMap, body: Bytes) -> Response {
     });
     store().flush();
     if !found {
-        return (StatusCode::NOT_FOUND, axum::Json(json!({"error": {"message": "令牌不存在"}}))).into_response();
+        return (
+            StatusCode::NOT_FOUND,
+            axum::Json(json!({"error": {"message": "令牌不存在"}})),
+        )
+            .into_response();
     }
     json_resp(json!({"ok": true}))
 }
@@ -2709,7 +3418,11 @@ pub async fn tokens_delete(headers: &HeaderMap, body: Bytes) -> Response {
         return e;
     }
     let Some(body) = json_dict(&body) else {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "请求体格式错误"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "请求体格式错误"}})),
+        )
+            .into_response();
     };
     let t = util::str_or(body.get("t"), "");
     let mut removed = false;
@@ -2733,7 +3446,11 @@ pub async fn tokens_delete(headers: &HeaderMap, body: Bytes) -> Response {
     });
     store().flush();
     if !removed {
-        return (StatusCode::NOT_FOUND, axum::Json(json!({"error": {"message": "令牌不存在"}}))).into_response();
+        return (
+            StatusCode::NOT_FOUND,
+            axum::Json(json!({"error": {"message": "令牌不存在"}})),
+        )
+            .into_response();
     }
     json_resp(json!({"ok": true}))
 }
@@ -2753,7 +3470,13 @@ pub async fn intercept_get(headers: &HeaderMap) -> Response {
     let logs: Vec<Value> = db
         .get("intercepted")
         .and_then(|l| l.as_array())
-        .map(|a| a.iter().filter(|x| x.is_object()).take(cap as usize).cloned().collect())
+        .map(|a| {
+            a.iter()
+                .filter(|x| x.is_object())
+                .take(cap as usize)
+                .cloned()
+                .collect()
+        })
         .unwrap_or_default();
     json_resp(json!({
         "enabled": cfg.get("intercept_enabled").map(util::truthy).unwrap_or(false),
@@ -2768,11 +3491,19 @@ pub async fn intercept_rule_add(headers: &HeaderMap, body: Bytes) -> Response {
         return e;
     }
     let Some(body) = json_dict(&body) else {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "请求体格式错误"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "请求体格式错误"}})),
+        )
+            .into_response();
     };
     let mode = util::str_or(body.get("match_mode"), "contains");
     if !["contains", "equals", "prefix", "suffix", "regex"].contains(&mode.as_str()) {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "未知匹配模式"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "未知匹配模式"}})),
+        )
+            .into_response();
     }
     // 先按存储上限截断、再校验；尾部换行去掉（textarea 里的回车会让回复多一个空行）
     let mut pattern = util::str_cut(util::str_or(body.get("pattern"), "").trim(), 1000);
@@ -2788,18 +3519,36 @@ pub async fn intercept_rule_add(headers: &HeaderMap, body: Bytes) -> Response {
         .load()
         .get("upstreams")
         .and_then(|u| u.as_array())
-        .map(|a| a.iter().filter(|u| u.is_object()).map(|u| (util::str_or(u.get("name"), ""), util::str_or(u.get("id"), ""))).collect())
+        .map(|a| {
+            a.iter()
+                .filter(|u| u.is_object())
+                .map(|u| {
+                    (
+                        util::str_or(u.get("name"), ""),
+                        util::str_or(u.get("id"), ""),
+                    )
+                })
+                .collect()
+        })
         .unwrap_or_default();
     let upstreams_arg: Vec<String> = list_arg(body.get("upstreams"))
         .into_iter()
         .map(|x| by_name.get(&x).cloned().unwrap_or(x))
         .collect();
     if pattern.is_empty() || reply.is_empty() {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "匹配内容与回复内容不能为空"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "匹配内容与回复内容不能为空"}})),
+        )
+            .into_response();
     }
     if mode == "regex" {
         if let Err(e) = regex::Regex::new(&pattern) {
-            return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": format!("正则无效: {}", e)}}))).into_response();
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({"error": {"message": format!("正则无效: {}", e)}})),
+            )
+                .into_response();
         }
         // 嵌套量词在长输入上会灾难性回溯（移植保留同一护栏，行为与 Python 版一致）
         let nested = regex::Regex::new(r"\([^()]*[+*][^()]*\)\s*[+*{]").unwrap();
@@ -2838,7 +3587,11 @@ pub async fn intercept_rule_delete(headers: &HeaderMap, body: Bytes) -> Response
         return e;
     }
     let Some(body) = json_dict(&body) else {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "请求体格式错误"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "请求体格式错误"}})),
+        )
+            .into_response();
     };
     let rid = util::str_or(body.get("id"), "");
     let mut removed = false;
@@ -2860,11 +3613,19 @@ pub async fn intercept_test(headers: &HeaderMap, body: Bytes) -> Response {
         return e;
     }
     let Some(body) = json_dict(&body) else {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "请求体格式错误"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "请求体格式错误"}})),
+        )
+            .into_response();
     };
     let mode = util::str_or(body.get("match_mode"), "contains");
     if !["contains", "equals", "prefix", "suffix", "regex"].contains(&mode.as_str()) {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "未知匹配模式"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "未知匹配模式"}})),
+        )
+            .into_response();
     }
     let raw = util::str_or(body.get("pattern"), "");
     let sample = util::str_or(body.get("sample"), "");
@@ -2901,7 +3662,11 @@ pub async fn intercept_toggle(headers: &HeaderMap, body: Bytes) -> Response {
         return e;
     }
     let Some(body) = json_dict(&body) else {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "请求体格式错误"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "请求体格式错误"}})),
+        )
+            .into_response();
     };
     let enabled = util::as_bool(body.get("enabled").unwrap_or(&Value::Bool(false)), false);
     store().update(|db| {
@@ -2931,9 +3696,20 @@ pub async fn training_list(headers: &HeaderMap, query: Option<String>) -> Respon
         return e;
     }
     let db = store().load();
-    let max_n = util::cfg_int(db.get("config").unwrap_or(&json!({})), "training_log_max", 0);
-    let n = query_get(&query, "n").parse::<i64>().unwrap_or(50).clamp(1, 200);
-    let all = db.get("training").and_then(|t| t.as_array()).cloned().unwrap_or_default();
+    let max_n = util::cfg_int(
+        db.get("config").unwrap_or(&json!({})),
+        "training_log_max",
+        0,
+    );
+    let n = query_get(&query, "n")
+        .parse::<i64>()
+        .unwrap_or(50)
+        .clamp(1, 200);
+    let all = db
+        .get("training")
+        .and_then(|t| t.as_array())
+        .cloned()
+        .unwrap_or_default();
     let total = all.len() as i64;
     let rows: Vec<Value> = all.into_iter().take(n as usize).collect();
     json_resp(json!({"rows": rows, "total": total, "max": max_n}))
@@ -2966,10 +3742,14 @@ pub async fn training_export(headers: &HeaderMap) -> Response {
                 .and_then(|m| m.as_array())
                 .map(|a| a.iter().filter(|m| m.is_object()).cloned().collect())
                 .unwrap_or_default();
-            msgs.push(json!({"role": "assistant", "content": util::str_or(eo.get("response"), "")}));
+            msgs.push(
+                json!({"role": "assistant", "content": util::str_or(eo.get("response"), "")}),
+            );
             lines.push(
-                serde_json::to_string(&json!({"messages": msgs, "model": util::str_or(eo.get("model"), "")}))
-                    .unwrap_or_default(),
+                serde_json::to_string(
+                    &json!({"messages": msgs, "model": util::str_or(eo.get("model"), "")}),
+                )
+                .unwrap_or_default(),
             );
         }
     }
@@ -2993,7 +3773,11 @@ pub async fn sessions_list(headers: &HeaderMap) -> Response {
         return e;
     }
     let db = store().load();
-    let max_n = util::cfg_int(db.get("config").unwrap_or(&json!({})), "session_log_max", 100);
+    let max_n = util::cfg_int(
+        db.get("config").unwrap_or(&json!({})),
+        "session_log_max",
+        100,
+    );
     let rows = db
         .get("sessions")
         .and_then(|s| s.as_array())
@@ -3032,10 +3816,18 @@ pub async fn config_import(headers: &HeaderMap, body: Bytes) -> Response {
         return e;
     }
     let Ok(body_v) = serde_json::from_slice::<Value>(&body) else {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "配置文件不是合法 JSON"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "配置文件不是合法 JSON"}})),
+        )
+            .into_response();
     };
     if !body_v.is_object() {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "配置文件格式错误：顶层必须是对象"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "配置文件格式错误：顶层必须是对象"}})),
+        )
+            .into_response();
     }
     let incoming = if body_v.get("config").and_then(|c| c.as_object()).is_some() {
         body_v.get("config").cloned().unwrap()
@@ -3043,10 +3835,12 @@ pub async fn config_import(headers: &HeaderMap, body: Bytes) -> Response {
         body_v.clone()
     };
     let mut applied: i64 = 0;
-    let mut validation_error=None;
+    let mut validation_error = None;
     store().update(|db| {
-        if let Err(e)=validate_sign_settings(db.get("config").unwrap_or(&Value::Null),&incoming) {
-            validation_error=Some(e);return;
+        if let Err(e) = validate_sign_settings(db.get("config").unwrap_or(&Value::Null), &incoming)
+        {
+            validation_error = Some(e);
+            return;
         }
         apply_settings(db, &incoming, &mut applied);
         // config_import 的 gateway_tokens 走数组形式
@@ -3054,7 +3848,9 @@ pub async fn config_import(headers: &HeaderMap, body: Bytes) -> Response {
             let mut struct_tokens: Vec<Value> = Vec::new();
             for t in gt {
                 match t {
-                    Value::String(s) if !s.is_empty() => struct_tokens.push(json!({"t": s, "m": []})),
+                    Value::String(s) if !s.is_empty() => {
+                        struct_tokens.push(json!({"t": s, "m": []}))
+                    }
                     Value::Object(m) => {
                         let tv = util::str_or(m.get("t"), "");
                         if !tv.is_empty() {
@@ -3077,8 +3873,12 @@ pub async fn config_import(headers: &HeaderMap, body: Bytes) -> Response {
             }
         }
     });
-    if let Some(message)=validation_error {
-        return (StatusCode::BAD_REQUEST,axum::Json(json!({"error":{"message":message}}))).into_response();
+    if let Some(message) = validation_error {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error":{"message":message}})),
+        )
+            .into_response();
     }
     store().flush();
     proxy::invalidate_cfg_cache();
@@ -3089,7 +3889,10 @@ pub async fn remote_update(headers: &HeaderMap) -> Response {
     // 路径A(管理令牌):Authorization: Bearer <update_token>；路径B(管理会话):admin 登录+CSRF
     let cfg = store().load().get("config").cloned().unwrap_or(json!({}));
     let token = util::str_or(cfg.get("update_token"), "");
-    let auth = headers.get("authorization").and_then(|x| x.to_str().ok()).unwrap_or("");
+    let auth = headers
+        .get("authorization")
+        .and_then(|x| x.to_str().ok())
+        .unwrap_or("");
     let bearer = if auth.len() >= 7 && auth[..7].eq_ignore_ascii_case("bearer ") {
         auth[7..].trim().to_string()
     } else {
@@ -3104,7 +3907,9 @@ pub async fn remote_update(headers: &HeaderMap) -> Response {
     if !cfg.get("update_enabled").map(util::truthy).unwrap_or(false) {
         return (
             StatusCode::BAD_REQUEST,
-            axum::Json(json!({"error": {"message": "远程更新未开启(后台「设置 → 排队与其他」打开开关)"}})),
+            axum::Json(
+                json!({"error": {"message": "远程更新未开启(后台「设置 → 排队与其他」打开开关)"}}),
+            ),
         )
             .into_response();
     }
@@ -3122,7 +3927,10 @@ pub async fn remote_update(headers: &HeaderMap) -> Response {
 pub async fn remote_rollback(headers: &HeaderMap) -> Response {
     let cfg = store().load().get("config").cloned().unwrap_or(json!({}));
     let token = util::str_or(cfg.get("update_token"), "");
-    let auth = headers.get("authorization").and_then(|x| x.to_str().ok()).unwrap_or("");
+    let auth = headers
+        .get("authorization")
+        .and_then(|x| x.to_str().ok())
+        .unwrap_or("");
     let bearer = if auth.len() >= 7 && auth[..7].eq_ignore_ascii_case("bearer ") {
         auth[7..].trim().to_string()
     } else {
@@ -3234,7 +4042,9 @@ pub async fn users_op(headers: &HeaderMap, body: Bytes) -> Response {
             Ok(result) => result,
             Err(response) => return response,
         }
-    } else { crate::users::user_op(&uid, &op, &body) };
+    } else {
+        crate::users::user_op(&uid, &op, &body)
+    };
     if !ok {
         return (
             StatusCode::BAD_REQUEST,
@@ -3294,24 +4104,44 @@ pub async fn user_logs_admin(headers: &HeaderMap, raw_query: Option<String>) -> 
 
 /// 聚合所有渠道的模型定价，供管理端定价面板展示。
 pub async fn prices_list(headers: &HeaderMap) -> Response {
-    if let Err(e) = require(headers, false) { return e; }
+    if let Err(e) = require(headers, false) {
+        return e;
+    }
     let db = store().load();
     let mut rows = Vec::new();
     let cfg = db.get("config").unwrap_or(&Value::Null);
     let transparent = crate::upstreams::transparent_upstream(cfg);
-    for u in db.get("upstreams").and_then(Value::as_array).into_iter().flatten() {
-        let prices = u.get("prices").and_then(Value::as_object).cloned().unwrap_or_default();
+    for u in db
+        .get("upstreams")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let prices = u
+            .get("prices")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
         let listed: Vec<String> = u
             .get("models")
             .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(Value::as_str).map(|s| s.to_string()).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| s.to_string())
+                    .collect()
+            })
             .unwrap_or_default();
         let mut models = std::collections::BTreeSet::new();
-        for m in &listed { models.insert(m.clone()); }
+        for m in &listed {
+            models.insert(m.clone());
+        }
         // 映射键只有在 models 清单里才对外可调；没进清单的别名不再挂牌
         if let Some(mm) = u.get("model_map").and_then(Value::as_object) {
             for k in mm.keys() {
-                if listed.iter().any(|m| m == k) { models.insert(k.clone()); }
+                if listed.iter().any(|m| m == k) {
+                    models.insert(k.clone());
+                }
             }
         }
         // 透传渠道（空清单）允许为任意已配价模型挂牌
@@ -3320,8 +4150,10 @@ pub async fn prices_list(headers: &HeaderMap) -> Response {
         }
         for model in models {
             let price = prices.get(&model).cloned().unwrap_or(json!(0));
-            rows.push(json!({"channel_id":u["id"],"channel_name":u["name"],"model":model,
-                "free":!crate::billing::paid(&price),"price":price,"enabled":u["enabled"]}));
+            rows.push(
+                json!({"channel_id":u["id"],"channel_name":u["name"],"model":model,
+                "free":!crate::billing::paid(&price),"price":price,"enabled":u["enabled"]}),
+            );
         }
     }
     json_resp(json!({"rows":rows}))
@@ -3329,44 +4161,78 @@ pub async fn prices_list(headers: &HeaderMap) -> Response {
 
 /// 保存某个渠道的模型定价。body: {channel_id, prices: {model: price}}
 pub async fn prices_save(headers: &HeaderMap, body: Bytes) -> Response {
-    if let Err(e) = require(headers, true) { return e; }
+    if let Err(e) = require(headers, true) {
+        return e;
+    }
     let Ok(body) = serde_json::from_slice::<Value>(&body) else {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "请求体格式错误"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "请求体格式错误"}})),
+        )
+            .into_response();
     };
     let ch_id = util::str_or(body.get("channel_id"), "");
     let Some(new_prices) = body.get("prices").and_then(|p| p.as_object()) else {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "缺少 prices 字段"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "缺少 prices 字段"}})),
+        )
+            .into_response();
     };
     if ch_id.is_empty() {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": {"message": "缺少 channel_id"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": "缺少 channel_id"}})),
+        )
+            .into_response();
     }
-    if new_prices.len() > 500 { return (StatusCode::BAD_REQUEST, axum::Json(json!({"error":{"message":"最多配置 500 个模型"}}))).into_response(); }
+    if new_prices.len() > 500 {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error":{"message":"最多配置 500 个模型"}})),
+        )
+            .into_response();
+    }
     for (model, price) in new_prices {
         if model.is_empty() || model.chars().count() > 160 || model.chars().any(char::is_control) {
-            return (StatusCode::BAD_REQUEST, axum::Json(json!({"error":{"message":"模型名称无效"}}))).into_response();
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({"error":{"message":"模型名称无效"}})),
+            )
+                .into_response();
         }
         if let Err(e) = crate::billing::validate(price) {
-            return (StatusCode::BAD_REQUEST, axum::Json(json!({"error":{"message":format!("{model}: {e}")}}))).into_response();
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({"error":{"message":format!("{model}: {e}")}})),
+            )
+                .into_response();
         }
     }
     let mut found = false;
     let mut err: Option<String> = None;
     store().update(|db| {
-        let transparent = crate::upstreams::transparent_upstream(db.get("config").unwrap_or(&Value::Null));
+        let transparent =
+            crate::upstreams::transparent_upstream(db.get("config").unwrap_or(&Value::Null));
         if let Some(ups) = db.get_mut("upstreams").and_then(Value::as_array_mut) {
-            if let Some(u) = ups.iter_mut().find(|u| util::str_or(u.get("id"), "") == ch_id) {
+            if let Some(u) = ups
+                .iter_mut()
+                .find(|u| util::str_or(u.get("id"), "") == ch_id)
+            {
                 let listed: Vec<String> = u
                     .get("models")
                     .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
                     .unwrap_or_default();
                 // 只能给已接入的模型定价：没有模型却有价格，正是后台列表里
                 // 幽灵定价的来源。透传渠道（清单为空）保留任意名定价能力。
                 if !(transparent && listed.is_empty()) {
-                    if let Some(bad) = new_prices
-                        .keys()
-                        .find(|k| !listed.iter().any(|m| m == *k))
-                    {
+                    if let Some(bad) = new_prices.keys().find(|k| !listed.iter().any(|m| m == *k)) {
                         err = Some(format!("模型 {} 未接入该渠道，请先在模型接入中添加", bad));
                         return;
                     }
@@ -3377,9 +4243,19 @@ pub async fn prices_save(headers: &HeaderMap, body: Bytes) -> Response {
         }
     });
     if let Some(e) = err {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error":{"message":e}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error":{"message":e}})),
+        )
+            .into_response();
     }
-    if !found { return (StatusCode::NOT_FOUND, axum::Json(json!({"error":{"message":"渠道不存在"}}))).into_response(); }
+    if !found {
+        return (
+            StatusCode::NOT_FOUND,
+            axum::Json(json!({"error":{"message":"渠道不存在"}})),
+        )
+            .into_response();
+    }
 
     store().flush();
     json_resp(json!({"ok": true}))
@@ -3433,12 +4309,24 @@ pub async fn user_funds_admin(headers: &HeaderMap, raw_query: Option<String>) ->
 #[cfg(test)]
 #[test]
 fn sign_settings_reject_invalid_and_inverted_ranges() {
-    let current=json!({"sign_min":0.001,"sign_max":0.01});
-    for incoming in [json!({"sign_min":0}),json!({"sign_max":"NaN"}),json!({"sign_min":true}),json!({"sign_min":0.02}),json!({"sign_max":1001}),json!({"sign_min":null})] {
-        assert!(validate_sign_settings(&current,&incoming).is_err(),"{incoming}");
+    let current = json!({"sign_min":0.001,"sign_max":0.01});
+    for incoming in [
+        json!({"sign_min":0}),
+        json!({"sign_max":"NaN"}),
+        json!({"sign_min":true}),
+        json!({"sign_min":0.02}),
+        json!({"sign_max":1001}),
+        json!({"sign_min":null}),
+    ] {
+        assert!(
+            validate_sign_settings(&current, &incoming).is_err(),
+            "{incoming}"
+        );
     }
-    assert!(validate_sign_settings(&current,&json!({"sign_min":0.000001,"sign_max":0.000001})).is_ok());
-    assert!(validate_sign_settings(&current,&json!({"sign_enabled":false})).is_ok());
+    assert!(
+        validate_sign_settings(&current, &json!({"sign_min":0.000001,"sign_max":0.000001})).is_ok()
+    );
+    assert!(validate_sign_settings(&current, &json!({"sign_enabled":false})).is_ok());
 }
 
 #[cfg(test)]
@@ -3455,7 +4343,9 @@ mod chain_validate_tests {
         let mut mo = serde_json::Map::new();
         for pair in map.split(',') {
             let pair = pair.trim();
-            if pair.is_empty() { continue; }
+            if pair.is_empty() {
+                continue;
+            }
             if let Some((k, v)) = pair.split_once('=') {
                 mo.insert(k.trim().to_string(), json!(v.trim()));
             }
@@ -3475,11 +4365,27 @@ mod chain_validate_tests {
         // 正常链通过
         assert!(validate_model_chains(&db, "combo = openmock, other").is_ok());
         // 结构问题
-        assert!(validate_model_chains(&db, "solo = only-one").is_err(), "成员不足");
-        assert!(validate_model_chains(&db, "x = a, b|zz").is_err(), "成员含非法字符");
-        assert!(validate_model_chains(&db, "dup = a, b\ndup = c, d").is_err(), "重复");
-        assert!(validate_model_chains(&db, "aa = a, b
-nested = aa, x").is_err(), "嵌套");
+        assert!(
+            validate_model_chains(&db, "solo = only-one").is_err(),
+            "成员不足"
+        );
+        assert!(
+            validate_model_chains(&db, "x = a, b|zz").is_err(),
+            "成员含非法字符"
+        );
+        assert!(
+            validate_model_chains(&db, "dup = a, b\ndup = c, d").is_err(),
+            "重复"
+        );
+        assert!(
+            validate_model_chains(
+                &db,
+                "aa = a, b
+nested = aa, x"
+            )
+            .is_err(),
+            "嵌套"
+        );
         // 空文本 = 清空路由，合法
         assert!(validate_model_chains(&db, "").is_ok());
     }
@@ -3493,8 +4399,11 @@ mod login_regression_tests {
     fn limits_are_reserved_before_password_work_and_isolated_by_account() {
         let key = "test-login:shared-ip:account-a";
         let other = "test-login:shared-ip:account-b";
-        login_rate_clear(key); login_rate_clear(other);
-        for _ in 0..10 { assert!(login_rate_ok(key)); }
+        login_rate_clear(key);
+        login_rate_clear(other);
+        for _ in 0..10 {
+            assert!(login_rate_ok(key));
+        }
         assert!(!login_rate_ok(key));
         assert!(login_rate_ok(other));
         login_rate_clear(other);

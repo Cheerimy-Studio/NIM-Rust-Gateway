@@ -95,7 +95,10 @@ pub fn public_hint(reason: &str) -> &'static str {
     if ["账户并发", "渠道并发"].iter().any(|k| r.contains(k)) {
         return "账号繁忙";
     }
-    if ["渠道模型", "原名禁用", "模型不存在"].iter().any(|k| r.contains(k)) {
+    if ["渠道模型", "原名禁用", "模型不存在"]
+        .iter()
+        .any(|k| r.contains(k))
+    {
         return "该模型当前不可用";
     }
     "等待可用账号"
@@ -135,9 +138,7 @@ pub fn stats(public: bool) -> Value {
         let tb = util::f64_or(b.get("t"), 0.0);
         ta.partial_cmp(&tb)
             .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| {
-                util::str_or(a.get("id"), "").cmp(&util::str_or(b.get("id"), ""))
-            })
+            .then_with(|| util::str_or(a.get("id"), "").cmp(&util::str_or(b.get("id"), "")))
     });
     for e in entries {
         let t = util::f64_or(e.get("t"), 0.0);

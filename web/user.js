@@ -33,7 +33,7 @@ async function api(path, opts = {}) {
     throw error;
   }
   if (data === null) throw new Error('服务返回无效数据，请重试');
-  if (path === 'logout') { userCsrfToken = ''; clearTimeout(signTimer); }
+  if (path === 'logout') userCsrfToken = '';
   return data;
 }
 
@@ -89,17 +89,27 @@ bindLogsKind();
 function showLogin() {
   ME = null;
   userCsrfToken = '';
-  clearTimeout(signTimer);
   $('#login-view').style.display = 'flex';
   $('#panel-view').style.display = 'none';
   showLoginTab('main');
 }
 
+const LOGIN_HEAD = {
+  main: ['登录账户', '使用注册邮箱登录用户中心'],
+  register: ['注册账号', '使用邮箱验证码创建账户'],
+  forgot: ['找回密码', '填写注册邮箱接收重置邮件'],
+  reset: ['重置密码', '为账户设置新密码'],
+};
 function showLoginTab(tab) {
   for (const t of ['main', 'register', 'forgot', 'reset']) {
     const el = document.getElementById('login-tab-' + t);
     if (el) el.style.display = t === tab ? 'block' : 'none';
   }
+  const head = LOGIN_HEAD[tab] || LOGIN_HEAD.main;
+  const h = document.querySelector('.login-head h2');
+  const p = document.querySelector('.login-head p');
+  if (h) h.textContent = head[0];
+  if (p) p.textContent = head[1];
   $('#login-err').style.display = 'none';
 }
 
@@ -114,8 +124,6 @@ function resetTokenFromUrl() {
   return new URLSearchParams(location.search).get('reset') || '';
 }
 function showPanel() {
-  const deviceCode = new URLSearchParams(location.search).get('device');
-  if (deviceCode) { location.replace('/user/device?code=' + encodeURIComponent(deviceCode)); return; }
   $('#login-view').style.display = 'none';
   $('#panel-view').style.display = 'block';
 }
@@ -125,7 +133,10 @@ async function loadMe() {
   const endpoint = $('#api-base');
   if (endpoint) endpoint.value = location.origin + '/v1';
   const username = $('#ov-username'); if (username) username.textContent = ME.username || '-';
-  const email = $('#ov-email'); if (email) email.textContent = ME.email || '-';
+  const email = ME.email?.trim();
+  $('#ov-email').textContent = email || '-';
+  $('#password-edit').disabled = !email;
+  $('#password-unavailable').hidden = !!email;
   $('#ov-balance').textContent = rewardMoney(ME.balance);
   $('#ov-grant').textContent = '¥' + rewardMoney(ME.grant);
   $('#ov-grant-total').textContent = '¥' + rewardMoney(ME.grant_total);
@@ -155,42 +166,11 @@ async function loadMe() {
       tb.appendChild(tr);
     }
   } catch (e) { }
-  loadSign();
 }
 
 function rewardMoney(amount) {
   return Number(amount || 0).toFixed(6).replace(/0+$/, '').replace(/\.$/, '');
 }
-let signing = false;
-let signTimer = null;
-async function loadSign() {
-  clearTimeout(signTimer);
-  const box = $('#sign-box');
-  try {
-    const d = await api('sign');
-    box.style.display = d.enabled ? '' : 'none';
-    if (d.enabled) signTimer = setTimeout(() => loadSign(), Math.min(86401, Math.max(1, d.reset_in || 86400)) * 1000 + 200);
-    const btn = $('#btn-sign');
-    btn.disabled = signing || d.signed_today;
-    btn.textContent = d.signed_today ? '已签到' : '签到';
-    $('#sign-hint').textContent = d.signed_today
-      ? '今日已领 ¥' + rewardMoney(d.today_amount) : '每日签到领赠金';
-  } catch (e) { box.style.display = 'none'; }
-}
-
-$('#btn-sign').onclick = () => run(async () => {
-  if (signing) return;
-  signing = true;
-  $('#btn-sign').disabled = true;
-  try {
-    const d = await api('sign', {method: 'POST'});
-    toast('签到成功，赠金 +¥' + rewardMoney(d.amount));
-    await refreshWallet();
-  } finally {
-    signing = false;
-    await loadSign();
-  }
-});
 
 async function refreshWallet() {
   ME = await api('me');
@@ -230,7 +210,7 @@ async function loadKeys() {
     tog.textContent = k.enabled ? '停用' : '启用';
     tog.onclick = () => run(async () => { await api('keys/op', {method: 'POST', json: {id: k.id, op: k.enabled ? 'disable' : 'enable'}}); toast('已' + tog.textContent); loadKeys(); });
     const del = document.createElement('button');
-    del.className = 'btn btn-sm btn-outline-danger';
+    del.className = 'btn btn-sm btn-danger';
     del.textContent = '删除';
     del.onclick = () => run(async () => {
       if (!await uiConfirm('删除该 Key 后，使用它的应用将无法继续调用。')) return;
@@ -292,7 +272,6 @@ async function loadLogs() {
       + '<td class="small fw-semibold">' + (r.cost > 0 ? '¥' + r.cost.toFixed(6) : '免费') + '</td>';
     tb.appendChild(tr);
   }
-  $('#logs-meta').textContent = '共 ' + total + ' 条 · 每页 ' + per + ' 条';
   const nav = $('#logs-pages');
   nav.innerHTML = '';
   const mk = (label, page, disabled, active) => {
@@ -318,8 +297,8 @@ async function loadLogs() {
 let MODEL_ROWS = [];
 const MODEL_FILTER = {kind:'all', provider:'', group:'', onlyStats:false, unit:'1m', sort:'name', view:'grid'};
 const PROVIDER_COLORS = {
-  Anthropic:'#d97757', OpenAI:'#10a37f', Google:'#4285f4', DeepSeek:'#4d6bfe',
-  Moonshot:'#111827', Qwen:'#615ced', Zhipu:'#3859ff', Meta:'#0866ff', Mistral:'#f97316'
+  Anthropic:'#B77D1E', OpenAI:'#7A520B', Google:'#C98B22', DeepSeek:'#966317',
+  Moonshot:'#3E3931', Qwen:'#A36A12', Zhipu:'#D2A24C', Meta:'#8C5E12', Mistral:'#B45309'
 };
 function providerOf(name) {
   const m = String(name || '').toLowerCase();
@@ -339,7 +318,7 @@ function providerColor(name) {
   if (PROVIDER_COLORS[name]) return PROVIDER_COLORS[name];
   let h = 0;
   for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-  return ['#64748b','#0ea5e9','#8b5cf6','#ef4444','#14b8a6'][h % 5];
+  return ['#8C8476','#B77D1E','#C98B22','#B43A2B','#966317'][h % 5];
 }
 function modelGroup(m) { return m.chain ? 'route' : 'direct'; }
 function groupLabel(g) { return g === 'route' ? '模型路由' : '直连模型'; }
@@ -561,6 +540,10 @@ $('#api-base-copy').onclick = () => run(async () => { if (!await copyText($('#ap
 $('#overview-keys').onclick = () => activateUser('keys');
 $('#overview-models').onclick = () => activateUser('models');
 
+let UQ_TIMER = null;
+function stopQueueTimer() {
+  if (UQ_TIMER) { clearInterval(UQ_TIMER); UQ_TIMER = null; }
+}
 function activateUser(name, loaded = false) {
   const pane = document.getElementById('pane-' + name);
   if (!pane || !pane.classList.contains('pane')) name = 'overview';
@@ -571,9 +554,57 @@ function activateUser(name, loaded = false) {
   });
   document.querySelectorAll('.pane').forEach(p => p.classList.toggle('active', p.id === 'pane-' + name));
   if (location.hash !== '#' + name) history.replaceState(null, '', '#' + name);
-  const loaders = {overview: loadMe, keys: loadKeys, devices: loadDevices, logs: loadLogs, models: loadModels};
+  const loaders = {
+    overview: loadMe, keys: loadKeys, logs: loadLogs, models: loadModels,
+  };
   if (Object.hasOwn(loaders, name) && !(loaded && name === 'overview')) run(loaders[name]);
+  if (name === 'queue') {
+    run(loadQueue);
+    if (!UQ_TIMER) {
+      UQ_TIMER = setInterval(() => {
+        const p = document.getElementById('pane-queue');
+        if (!document.hidden && p && p.classList.contains('active')) loadQueue();
+      }, 3000);
+    }
+  } else {
+    stopQueueTimer();
+  }
 }
+
+async function loadQueue() {
+  const tb = document.getElementById('uq-rows');
+  if (!tb) return;
+  const status = document.getElementById('uq-status');
+  try {
+    const r = await fetch('/api/queue/public', {signal: AbortSignal.timeout(10000)});
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const d = await r.json();
+    if (!Array.isArray(d.rows) || typeof d.length !== 'number') throw new Error('数据格式错误');
+    const n = d.length || 0;
+    const cnt = document.getElementById('uq-count');
+    if (cnt) { cnt.textContent = n; cnt.className = 'num ' + (n === 0 ? 'text-success' : n < 5 ? 'text-warning' : 'text-danger'); }
+    const mx = document.getElementById('uq-max');
+    if (mx) { mx.textContent = d.max_wait || 0; mx.className = 'num ' + (n ? 'text-warning' : 'text-success'); }
+    tb.innerHTML = '';
+    if (!n) {
+      tb.innerHTML = '<tr><td colspan="4" class="text-center text-muted py-4">当前没有排队请求</td></tr>';
+    } else {
+      for (const [i, q] of d.rows.entries()) {
+        const tr = document.createElement('tr');
+        const cls = q.wait > d.max_wait / 2 ? 'y' : 'g';
+        tr.innerHTML = '<td class="small text-muted">' + (i + 1) + '</td>'
+          + '<td><span class="q-dot ' + cls + '"></span>' + esc(q.wait) + 's</td>'
+          + '<td>' + esc(q.model || '-') + '</td><td>' + esc(q.hint || '-') + '</td>';
+        tb.appendChild(tr);
+      }
+    }
+    if (status) status.textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', {hour12: false});
+  } catch (e) {
+    if (status) status.textContent = '更新失败，显示的是上次数据';
+  }
+}
+const uqRetry = document.getElementById('uq-retry');
+if (uqRetry) uqRetry.onclick = () => run(loadQueue);
 document.querySelectorAll('.sidebar nav a[data-p]').forEach(a => {
   a.addEventListener('click', e => { e.preventDefault(); activateUser(a.dataset.p); });
 });
@@ -590,29 +621,46 @@ $('#btn-logout').onclick = () => run(async () => { await api('logout', {method: 
 
 
 $('#login-go').onclick = async () => {
-  const err = $('#login-err');
-  err.style.display = 'none';
+  lgErr('');
+  const emailField = $('#login-email'), passwordField = $('#login-pass');
+  const email = emailField.value.trim().toLowerCase();
+  const password = passwordField.value;
+  if (!/^[^\s@]+@[^\s@]+$/.test(email)) {
+    lgErr('请输入正确的注册邮箱');
+    emailField.focus();
+    return;
+  }
+  if (!password) {
+    lgErr('请输入密码');
+    passwordField.focus();
+    return;
+  }
   try {
     const r = await fetch('api/user/login', {method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({username: $('#login-user').value.trim(), password: $('#login-pass').value})});
+      body: JSON.stringify({email, password})});
     if (!r.ok) {
       const d = await r.json().catch(() => null);
-      err.textContent = (d && d.error && d.error.message) || '登录失败';
-      err.style.display = 'block';
+      lgErr(d?.error?.message || '登录失败');
+      passwordField.focus();
       return;
     }
     const session = await r.json();
     userCsrfToken = session.csrf || '';
+    passwordField.value = '';
     await loadMe();
     showPanel();
     activateUser(location.hash.slice(1) || 'overview', true);
     await run(() => loadKeys());
   } catch (e) {
-    err.textContent = e.message || '登录失败';
-    err.style.display = 'block';
+    lgErr(e.message || '登录失败');
+    passwordField.focus();
   }
 };
-$('#login-pass').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) $('#login-go').click(); });
+for (const id of ['login-email', 'login-pass']) {
+  document.getElementById(id).addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); $('#login-go').click(); }
+  });
+}
 
 function bindLoginTabs() {
   $('#go-register').onclick = () => showLoginTab('register');
@@ -726,71 +774,53 @@ function bindLoginTabs() {
   }
 })();
 
-async function loadDevices() {
-  const r = await api('keys');
-  const box = document.getElementById('device-list');
-  if (!box) return;
-  const rows = (r.rows || []).filter(t => t.device_client === '01code');
-  box.replaceChildren();
-  if (!rows.length) {
-    const empty = document.createElement('div');
-    empty.className = 'empty-state';
-    empty.textContent = '暂无已授权设备。在 01Code 中登录后，这里会出现授权记录。';
-    box.append(empty);
-    return;
-  }
-  for (const t of rows) {
-    const card = document.createElement('div');
-    card.className = 'device-card' + (t.enabled ? '' : ' revoked');
-    const created = t.created_at ? fmtTime(t.created_at) : '—';
-    const last = t.last_used_at ? fmtTime(t.last_used_at) : '—';
-    card.innerHTML = '<div class="device-head"><span class="device-icon"><i class="bi bi-laptop"></i></span>' +
-      '<div class="device-title"><div class="device-name">' + esc(t.name || '01Code-设备') + '</div>' +
-      '<div class="device-sub">01Code 桌面客户端</div></div>' +
-      (t.enabled ? '<span class="device-badge ok">已授权</span>' : '<span class="device-badge off">已撤销</span>') + '</div>' +
-      '<div class="device-meta"><span>来源 IP</span><b>' + esc(t.device_ip || '—') + '</b></div>' +
-      '<div class="device-meta"><span>授权时间</span><b>' + esc(created) + '</b></div>' +
-      '<div class="device-meta"><span>最近使用</span><b>' + esc(last) + '</b></div>' +
-      '<div class="device-actions"></div>';
-    const btn = document.createElement('button');
-    btn.className = 'btn btn-sm btn-outline-danger';
-    btn.textContent = t.enabled ? '撤销授权' : '已撤销';
-    btn.disabled = !t.enabled;
-    btn.onclick = () => run(async () => {
-      if (!await window.NGW_UI.dialog({title:'撤销设备', body:'撤销后该设备需要重新登录。', danger:true, okText:'撤销'})) return;
-      await api('keys/op', {method:'POST', json:{id:t.id, op:'disable'}});
-      toast('已撤销设备');
-      await loadDevices();
-    });
-    card.querySelector('.device-actions').append(btn);
-    box.append(card);
-  }
-}
-const deviceRefresh = document.getElementById('device-refresh');
-if (deviceRefresh) deviceRefresh.onclick = () => run(() => loadDevices());
-const passwordEdit = document.getElementById('password-edit');
-if (passwordEdit) passwordEdit.onclick = () => run(async () => {
-  const current = await window.NGW_UI.dialog({title: '修改密码', body: '请输入当前密码', input: {placeholder: '当前密码'}});
-  if (current === false || current === null) return;
-  const next = await window.NGW_UI.dialog({title: '修改密码', body: '请输入新密码（至少 6 位）', input: {placeholder: '新密码'}});
-  if (next === false || next === null) return;
-  if (next.length < 6) throw new Error('新密码至少 6 位');
-  await api('password', {method: 'POST', json: {current_password: current, new_password: next}});
-  userCsrfToken = '';
-  showLogin();
-  lgErr('密码已更新，请使用新密码登录');
-});
-const usernameEdit = document.getElementById('username-edit');
-if (usernameEdit) usernameEdit.onclick = () => run(async () => {
-  const next = prompt('请输入新的用户名（6-16 位字母、数字、下划线或横线）', ME?.username || '');
-  if (next === null) return;
-  const username = next.trim();
-  if (!/^[A-Za-z0-9_-]{6,16}$/.test(username)) throw new Error('用户名必须是 6-16 位字母、数字、下划线或横线');
-  const password = prompt('为安全起见，请输入当前密码');
-  if (password === null || password.length < 6) throw new Error('当前密码不正确');
-  const d = await api('user/username', {method: 'POST', json: {username, current_password: password}});
-  ME.username = d.username || username;
-  $('#ov-username').textContent = ME.username;
-  toast(d.message || '用户名已更新');
-});
+$('#username-edit').onclick = () => run(() => window.NGW_UI.dialog({
+  title: '修改用户名',
+  body: '用户名须为 6–16 位字母、数字、下划线或横线。',
+  okText: '保存',
+  fields: [
+    {name: 'username', label: '新用户名', value: ME?.username || '', autocomplete: 'username', maxLength: 16},
+    {name: 'current_password', label: '当前密码', type: 'password', autocomplete: 'current-password'},
+  ],
+  validate({username, current_password}) {
+    if (!/^[A-Za-z0-9_-]{6,16}$/.test(username)) return {field: 'username', message: '用户名须为 6–16 位字母、数字、下划线或横线'};
+    if (!current_password) return {field: 'current_password', message: '请输入当前密码'};
+  },
+  async onSubmit(json) {
+    const d = await api('username', {method: 'POST', json});
+    ME.username = d.username || json.username;
+    $('#ov-username').textContent = ME.username;
+    toast(d.message || '用户名已更新');
+  },
+}));
 
+$('#password-edit').onclick = () => run(async () => {
+  const email = ME?.email?.trim();
+  if (!email) return;
+  const saved = await window.NGW_UI.dialog({
+    title: '修改密码',
+    body: `验证码将发送到绑定邮箱：${email}`,
+    okText: '保存',
+    fields: [
+      {name: 'code', label: '邮箱验证码', inputMode: 'numeric', autocomplete: 'one-time-code', maxLength: 6,
+        action: {text: '发送验证码', cooldown: 60, async run() {
+          const d = await api('password/send-code', {method: 'POST'});
+          return d.message || '验证码已发送到绑定邮箱';
+        }}},
+      {name: 'new_password', label: '新密码', type: 'password', autocomplete: 'new-password', placeholder: '至少 6 位'},
+      {name: 'confirm_password', label: '确认新密码', type: 'password', autocomplete: 'new-password'},
+    ],
+    validate({code, new_password, confirm_password}) {
+      if (!/^\d{6}$/.test(code)) return {field: 'code', message: '请输入 6 位数字验证码'};
+      if ([...new_password].length < 6) return {field: 'new_password', message: '新密码至少 6 位'};
+      if (new_password !== confirm_password) return {field: 'confirm_password', message: '两次输入的新密码不一致'};
+    },
+    onSubmit: json => api('password', {method: 'POST', json}),
+  });
+  if (!saved) return;
+  showLogin();
+  $('#login-email').value = email;
+  $('#login-pass').value = '';
+  $('#login-pass').focus();
+  toast('密码已更新，请使用新密码登录');
+});

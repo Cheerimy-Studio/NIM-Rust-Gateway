@@ -184,11 +184,53 @@ let saveTimer = null;
 let renderTimer = null;
 let renderPartial = false;
 let lastBubble = null;
+function showToolGuide(mode) {
+  const cfg = mode >= 0 && AGENT && AGENT.ACCESS_MODES ? (AGENT.ACCESS_MODES[mode] || {}) : {};
+  return new Promise(resolve => {
+    let dlg = null;
+    const done = v => { if (dlg) dlg.close(); resolve(v); };
+    dlg = openMask(box => {
+      const hero = el('div', 'wc-guide-hero');
+      const mark = el('span', 'mark');
+      mark.innerHTML = '<img src="/assets/lingyan.svg" alt="言灵中转">';
+      const txt = el('div');
+      txt.appendChild(el('div', 'ttl', 'Agent 工具指引'));
+      txt.appendChild(el('div', 'sub', '当前访问模式：' + (cfg.name || '仅对话')));
+      hero.append(mark, txt);
+      box.appendChild(hero);
+      const body = el('div', 'dialog-body');
+      body.textContent = '这是本项目第一次调用工具。Agent 会在工作区内执行操作，并按当前访问模式决定是否先询问你：';
+      box.appendChild(body);
+      const list = el('div', 'wc-guide-list');
+      for (const [icon, title, desc] of [
+        ['bi-search', '读取与搜索', '查看文件列表、搜索内容，不会修改任何文件'],
+        ['bi-pencil-square', '写入与修改', '新建、替换或删除文件，普通模式下会先展示预览并确认'],
+        ['bi-terminal', '运行命令', '执行构建、测试等命令，输出会回传到对话中'],
+        ['bi-github', 'GitHub 仓库', '读取仓库内容；提交、建分支或触发 Actions 前会单独确认'],
+      ]) {
+        const item = el('div', 'wc-guide-item');
+        item.innerHTML = '<i class="bi ' + icon + '"></i><span><b>' + title + '</b> · ' + desc + '</span>';
+        list.appendChild(item);
+      }
+      box.appendChild(list);
+      const actions = el('div', 'wc-dialog-actions');
+      const cancel = el('button', 'btn btn-outline-secondary', '取消本次执行');
+      const ok = el('button', 'btn btn-primary', '知道了，开始执行');
+      cancel.type = ok.type = 'button';
+      cancel.onclick = () => done(false);
+      ok.onclick = () => done(true);
+      actions.append(cancel, ok);
+      box.appendChild(actions);
+      setTimeout(() => ok.focus(), 0);
+    }, e => { if (e.key === 'Escape') done(false); if (e.key === 'Enter') done(true); });
+    dlg.mask.onclick = e => { if (e.target === dlg.mask) done(false); };
+  });
+}
 
 function blankProject(name) {
   const t = Date.now();
   return {id: uid(), name: name || '未命名任务', model: '', system: '', stream: true, effort: '',
-    agent: false, files: {}, messages: [], github: {repo:'',branch:'main',token:'',allowWrite:false},
+    agent: false, toolGuide: false, files: {}, messages: [], github: {repo:'',branch:'main',token:'',allowWrite:false},
     cacheHit: 0, cacheTotal: 0, created_at: t, updated_at: t};
 }
 
@@ -223,6 +265,7 @@ function normalizeStored(raw) {
     stream: raw.stream !== false,
     effort: ['off','minimal','low','medium','high','max'].includes(raw.effort) ? raw.effort : '',
     agent: raw.agent === true,
+    toolGuide: raw.toolGuide === true,
     github: (() => { const g = raw.github && typeof raw.github === 'object' ? raw.github : {}; return {repo:clip(g.repo,200), branch:clip(g.branch,200)||'main', token:clip(g.token,500), allowWrite:g.allowWrite===true}; })(),
     cacheHit: Number(raw.cacheHit) || 0,
     cacheTotal: Number(raw.cacheTotal) || 0,
@@ -542,13 +585,14 @@ function renderChat() {
   lastBubble = null;
   if (!p.messages.length) {
     const empty = el('div', 'dsh-empty');
-    empty.innerHTML = '<div class="mark">言</div><div class="empty-title">开始一个新任务</div>' +
+    empty.innerHTML = '<div class="mark"><img src="/assets/lingyan.svg" alt="言灵中转"></div>' +
+      '<div class="empty-title">WebClaw</div>' +
       '<div class="empty-sub">让 Agent 读写工作区或 GitHub 仓库，运行测试并修复问题。</div>';
     const prompts = el('div', 'empty-prompts');
     for (const [label, text] of [
-      ['检查项目', '检查当前工作区的文件结构，指出可能存在的问题。'],
-      ['修复构建', '查看 GitHub 仓库最近的 Actions 运行，定位构建失败原因并修复。'],
-      ['实现功能', '根据工作区代码实现一个新功能，并补上必要测试。'],
+      ['解释这段代码', '解释当前工作区里主要文件的代码结构和作用。'],
+      ['定位并修复问题', '检查当前工作区，定位可能存在的问题并修复。'],
+      ['补一组测试', '为当前工作区的核心逻辑补一组测试并运行。'],
     ]) {
       const b = el('button', 'empty-prompt', label);
       b.type = 'button';
@@ -606,6 +650,27 @@ function scheduleRender(partial) {
   }, 80);
 }
 
+function accessMode(p = active()) {
+  return AGENT && AGENT.accessMode ? AGENT.accessMode(p) : (p && p.agent ? 2 : -1);
+}
+function syncAccessUI() {
+  const mode = accessMode();
+  const cfg = mode >= 0 ? AGENT?.ACCESS_MODES?.[mode] : {name:'仅对话', icon:'bi-chat-dots', desc:'不启用工具，纯文本对话'};
+  const btn = $('#wc-access-btn');
+  if (btn) {
+    btn.dataset.mode = String(mode);
+    btn.title = cfg.desc || cfg.name;
+    const ic = $('#wc-access-icon');
+    if (ic) ic.className = 'bi ' + cfg.icon;
+    const label = $('#wc-access-label');
+    if (label) label.textContent = cfg.name;
+    const title = $('#wc-access-title');
+    if (title) title.textContent = cfg.name;
+  }
+  document.querySelectorAll('#wc-access-pop .access-opt').forEach(n => {
+    n.classList.toggle('active', Number(n.dataset.mode) === mode);
+  });
+}
 function syncInputs() {
   const p = active();
   if (!p) return;
@@ -613,7 +678,7 @@ function syncInputs() {
   const sys = $('#wc-system');
   const st = $('#wc-stream');
   if (sys) sys.value = p.system || '';
-  if ($('#wc-agent')) $('#wc-agent').checked = !!p.agent;
+  syncAccessUI();
   if (st) st.checked = p.stream !== false;
   const ef = $('#wc-effort');
   if (ef) ef.value = p.effort || '';
@@ -931,7 +996,7 @@ function cycleEffort() {
 }
 
 function closePops(except) {
-  for (const id of ['#wc-context-pop', '#wc-effort-pop']) {
+  for (const id of ['#wc-context-pop', '#wc-effort-pop', '#wc-access-pop']) {
     const node = $(id);
     if (node && id !== except) node.hidden = true;
   }
@@ -945,6 +1010,7 @@ function togglePop(id) {
   node.hidden = !opening;
   if (!node.hidden) {
     if (id === '#wc-context-pop') renderContext();
+    if (id === '#wc-access-pop') syncAccessUI();
     syncEffortUI();
   }
 }
@@ -978,10 +1044,11 @@ function contextSnapshot() {
   const meta = MODEL_META.get($('#wc-model').value) || {};
   const limit = Number(meta.ctx) || 200000;
   const estimated = !Number(meta.ctx);
-  const agentEnabled = !!$('#wc-agent')?.checked;
+  const mode = accessMode(p);
+  const agentEnabled = mode >= 0;
   const userSys = ($('#wc-system')?.value || '').trim();
-  const sys = agentEnabled && AGENT?.systemPrompt
-    ? [AGENT.systemPrompt,
+  const sys = agentEnabled && AGENT?.systemPromptFor
+    ? [AGENT.systemPromptFor(mode),
        meta.ctx ? '当前模型上下文上限约 ' + meta.ctx + ' token；长文件请分块处理，避免一次塞满上下文。' : '',
        userSys].filter(Boolean).join(String.fromCharCode(10, 10))
     : userSys;
@@ -996,11 +1063,11 @@ function contextSnapshot() {
   const fileTokens = Object.values(p.files || {}).reduce((n, text) => n + estTokens(text), 0);
   const sysTokens = estTokens(sys);
   const parts = [
-    {name: '消息', tokens: msgTokens, color: '#2f6fed'},
-    {name: '系统工具', tokens: toolTokens, color: '#22c55e'},
-    {name: '工作区文件', tokens: fileTokens, color: '#f59e0b'},
-    {name: '系统提示词', tokens: sysTokens, color: '#8b5cf6'},
-    {name: '其他', tokens: 0, color: '#cbd5e1'},
+    {name: '消息', tokens: msgTokens, color: '#B77D1E'},
+    {name: '系统工具', tokens: toolTokens, color: '#2E7D52'},
+    {name: '工作区文件', tokens: fileTokens, color: '#C98B22'},
+    {name: '系统提示词', tokens: sysTokens, color: '#C98B22'},
+    {name: '其他', tokens: 0, color: '#E5E0D5'},
   ];
   const used = parts.reduce((n, part) => n + part.tokens, 0);
   const pct = Math.min(100, used / limit * 100);
@@ -1020,7 +1087,7 @@ function renderContext() {
   const fill = $('#wc-ctx-fill');
   if (fill) {
     fill.style.width = Math.min(100, snap.pct) + '%';
-    fill.style.background = snap.pct >= 90 ? 'linear-gradient(90deg,#f59e0b,#ef4444)' : '';
+    fill.style.background = snap.pct >= 90 ? '#B43A2B' : '';
   }
   const rows = $('#wc-ctx-rows');
   if (rows) {
@@ -1245,11 +1312,12 @@ async function send() {
   if (text.length > MAX_CONTENT) { toast('消息过长，请拆分后发送', 'warning'); return; }
   if (p.messages.length >= MAX_MESSAGES - 40) { toast('对话已达上限，请导出后新建项目', 'warning'); return; }
 
-  const agentEnabled = !!(AGENT && $('#wc-agent')?.checked);
+  const mode = accessMode(p);
+  const agentEnabled = mode >= 0 && !!AGENT;
   const userSys = ($('#wc-system').value || '').trim();
   const modelMeta = MODEL_META.get(model);
-  const sys = agentEnabled && AGENT.systemPrompt
-    ? [AGENT.systemPrompt,
+  const sys = agentEnabled && AGENT.systemPromptFor
+    ? [AGENT.systemPromptFor(mode),
        modelMeta && modelMeta.ctx ? '当前模型上下文上限约 ' + modelMeta.ctx + ' token；长文件请分块处理，避免一次塞满上下文。' : '',
        userSys].filter(Boolean).join(String.fromCharCode(10, 10))
     : userSys;
@@ -1271,7 +1339,8 @@ async function send() {
   setBusy(true);
   aborter = new AbortController();
 
-  p.agent = agentEnabled;
+  p.access_mode = mode;
+  p.agent = mode >= 0;
   let messages = buildMessages(p, sys);
   const stats = {upModel: '', inTok: 0, outTok: 0, cachedTok: 0};
   const t0 = performance.now();
@@ -1392,15 +1461,28 @@ async function send() {
     const calls = sanitizeCalls(reply.tool_calls);
     if (p.messages.length + calls.length + 1 > MAX_MESSAGES) throw new Error('对话已达上限，请导出后新建项目');
     if (calls.length !== reply.tool_calls.length || new Set(calls.map(c => c.id)).size !== calls.length || calls.some(c => !c.id)) throw new Error('模型返回的工具调用格式无效');
+    if (!p.toolGuide) {
+      const ok = await showToolGuide(mode);
+      if (!ok) throw new Error('已取消本次工具执行');
+      p.toolGuide = true;
+      p.updated_at = Date.now();
+      save();
+    }
     reply.pending = false;
     for (const call of calls) {
       if (aborter.signal.aborted) throw new DOMException('已停止','AbortError');
       let result;
       try {
         result = await AGENT.execute(p,call,{signal:aborter.signal,
-          confirmWrite: (path,content) => uiConfirm('将写入本机目录中的 ' + path + '，已有文件会被替换。\n\n内容预览：\n' + writePreview(content), {title:'写入文件',okText:'写入',danger:true,signal:aborter.signal}),
+          confirmWrite: (path,content) => uiConfirm('将写入' + (AGENT.connected(p) ? '本机目录中的 ' : '工作区中的 ') + path + '，已有文件会被替换。\n\n内容预览：\n' + writePreview(content), {title:'写入文件',okText:'写入',danger:true,signal:aborter.signal}),
           confirmDelete: (path) => uiConfirm('删除 ' + path + '？删除后无法从工作区恢复。', {title:'删除文件',okText:'删除',danger:true,signal:aborter.signal}),
-          confirmMove: (from,to) => uiConfirm('将 ' + from + ' 移动到 ' + to + '？', {title:'移动文件',okText:'移动',danger:true,signal:aborter.signal})});
+          confirmMove: (from,to) => uiConfirm('将 ' + from + ' 移动到 ' + to + '？', {title:'移动文件',okText:'移动',danger:true,signal:aborter.signal}),
+          confirmGithub: (name,args) => {
+            const GH_NAMES = {github_commit:'提交仓库',github_write:'写入仓库文件',github_delete:'删除仓库文件',github_branch:'创建分支',github_actions_run:'触发 Actions',github_pr:'创建 Pull Request'};
+            const target = args.path || args.message || args.workflow || args.title || '';
+            return uiConfirm('允许 Agent 执行「' + (GH_NAMES[name] || name) + '」？' + (target ? '\n\n' + target : ''),
+              {title:'仓库操作',okText:'允许',danger:true,signal:aborter.signal});
+          }});
       } catch (e) { if (e.name === 'AbortError') throw e; result = {error:e.message || String(e)}; }
       p.messages.push({role:'tool', tool_call_id:call.id, content:toolResultText(result, modelMeta), at:Date.now()});
       save(); renderWorkspace(); renderChat();
@@ -1445,6 +1527,7 @@ function projectForExport(p) {
     stream: p.stream !== false,
     effort: p.effort || '',
     agent: p.agent === true,
+    toolGuide: p.toolGuide === true,
     cacheHit: p.cacheHit || 0,
     cacheTotal: p.cacheTotal || 0,
     github: p.github ? {repo:p.github.repo||'',branch:p.github.branch||'main',allowWrite:p.github.allowWrite===true} : undefined,
@@ -1624,7 +1707,7 @@ function renderWorkspace() {
 }
 function bindWorkspace() {
   if (!AGENT) return;
-  $('#wc-agent').onchange = () => { const p = active(); if (p) { p.agent = $('#wc-agent').checked; save(); renderContext(); } };
+  syncAccessUI();
   $('#wc-attach').onclick = () => { if (busy) return toast('请先停止当前任务','warning'); $('#wc-attach-file').click(); };
   $('#wc-attach-file').onchange = guard(async e => {
     const files = Array.from(e.target.files || []); e.target.value = '';
@@ -1636,7 +1719,7 @@ function bindWorkspace() {
       if (text.includes('\u0000') || text.includes('\ufffd')) throw new Error(file.name + ' 不是 UTF-8 文本');
       AGENT.putFile(draft,file.name,text);
     }
-    p.files = draft.files; save(); renderWorkspace(); toast('文件已添加，启用本地工具后可供 Agent 读取');
+    p.files = draft.files; save(); renderWorkspace(); toast('文件已添加，可供 Agent 读取');
   });
   $('#wc-directory').onclick = guard(async () => {
     if (busy) throw new Error('请先停止当前任务');
@@ -1761,9 +1844,24 @@ function bindUI() {
 
   $('#wc-context').onclick = () => togglePop('#wc-context-pop');
   $('#wc-effort-btn').onclick = () => togglePop('#wc-effort-pop');
+  $('#wc-access-btn').onclick = () => togglePop('#wc-access-pop');
+  document.querySelectorAll('#wc-access-pop .access-opt').forEach(btn => {
+    btn.onclick = () => {
+      const p = active();
+      if (p) {
+        p.access_mode = Number(btn.dataset.mode);
+        p.agent = p.access_mode >= 0;
+        p.updated_at = Date.now();
+        save();
+        renderContext();
+      }
+      syncAccessUI();
+      closePops();
+    };
+  });
   $('#wc-effort-range').oninput = () => setEffort(EFFORTS[Number($('#wc-effort-range').value) || 0]);
   document.addEventListener('click', e => {
-    if (!e.target.closest('.wc-pop') && !e.target.closest('#wc-context') && !e.target.closest('#wc-effort-btn')) closePops();
+    if (!e.target.closest('.wc-pop') && !e.target.closest('#wc-context') && !e.target.closest('#wc-effort-btn') && !e.target.closest('#wc-access-btn')) closePops();
   });
   document.addEventListener('keydown', e => {
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 't') {
@@ -1839,6 +1937,6 @@ if (document.readyState === 'loading') {
   guard(init)();
 }
 
-window.NGW_CLAW = {parseTextToolCalls, stripToolMarkup, toolResultText, writePreview};
+window.NGW_CLAW = {parseTextToolCalls, stripToolMarkup, toolResultText, writePreview, showToolGuide};
 })();
 

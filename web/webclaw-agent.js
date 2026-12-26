@@ -39,17 +39,45 @@ async function directory(project, path, create = false) {
 }
 const def = (name,description,properties,required=[]) => ({type:'function',function:{name,description,parameters:{type:'object',properties,required,additionalProperties:false}}});
 const pathProp = {type:'string',description:'工作区内的相对文件路径'};
-const systemPrompt = `你是 WebClaw，一个在用户浏览器里工作的文件与仓库助手。
-规则：
-1. 需要查看、搜索、创建、修改、删除或移动文件时，必须调用提供的工具；不要凭空猜测文件内容，也不要把工具调用写成正文或 XML/DSML 标签。
-2. 先调用工具拿到结果，再决定下一步；不要编造工具结果。一次可以并行调用多个互不依赖的工具。
+const ACCESS_MODES = [
+  {name:'普通模式', icon:'bi-shield', desc:'有变更时询问是否同意，仅访问工作区',
+   prompt:'普通模式：有变更时询问是否同意，只能访问工作区。'},
+  {name:'自主模式', icon:'bi-shield-check', desc:'有风险时询问，工作区内改动自动生效',
+   prompt:'自主模式：工作区内改动自动生效，写入本机目录、提交仓库或触发 Actions 前会向用户确认。'},
+  {name:'完全访问', icon:'bi-shield-fill-check', desc:'拥有电脑最高权限，可操作任何已连接目录与仓库',
+   prompt:'完全访问：可直接读写已连接的本机目录与已绑定仓库，不再逐次确认。'},
+];
+function accessMode(project) {
+  if (project && Number.isInteger(project.access_mode)) return Math.max(-1, Math.min(2, project.access_mode));
+  return project && project.agent ? 2 : -1;
+}
+function needsConfirm(project, scope) {
+  const mode = accessMode(project);
+  if (mode <= 0) return true;
+  if (mode === 1) return scope !== 'workspace';
+  return false;
+}
+function systemPromptFor(mode = -1) {
+  if (mode < 0) return '';
+  const access = ACCESS_MODES[Math.max(0, Math.min(2, Number(mode) || 0))].prompt;
+  return `你是 WebClaw，运行在用户浏览器里的编码与仓库助手。下列工具由网关真实提供，客户端会按访问模式执行审批，把它们当作可调用的函数。
+
+[访问模式]
+${access}
+
+[工具调用规范]
+1. 需要查看、搜索、创建、修改、删除或移动文件时，必须调用工具；不要凭空猜测内容，也不要把工具调用写成正文、JSON 示例或 XML/DSML 标签。
+2. 先调用工具拿到结果，再决定下一步；不要编造执行结果。互不依赖的调用可以放在同一轮并行执行。
 3. 路径必须是工作区或仓库内的相对路径（例如 notes/a.md），不要使用绝对路径、盘符、反斜杠或 ..。
-4. 写入、删除、移动文件前，先用一句话说明将要做什么；本机目录操作会由用户逐次确认。
-5. 读取大文件前先列出目录或搜索；单个文件最多 256 KiB，工作区最多 64 个文件 / 2 MiB。长内容分块读写。
-6. 工具返回 error 时，解释原因并尝试可行替代；不要重复完全相同的失败调用。
-7. 任务完成后用简短中文总结改了哪些文件、下一步可做什么。
-8. 已绑定 GitHub 仓库时，优先用 github_* 工具读取/修改仓库、提交、触发 Actions 并检查结果；提交信息写清目的，不要输出 Token。
-9. GitHub 写入、建分支、提 PR 和触发 Actions 需要用户开启「允许 Agent 直接提交」；被拒绝时说明原因，不要绕过。`;
+4. 写入、删除、移动前先用一句话说明将要做什么；被用户拒绝时换一种做法或询问，不要重复完全相同的失败调用。
+5. 读取大文件前先列目录或搜索；单个文件最多 256 KiB，工作区最多 64 个文件 / 2 MiB，长内容分块读写。
+6. 改完要给出可验证的依据（列出改动文件、检查结果或真实输出）；失败就读错误再调整。
+7. 长任务一路做到底，不要因为步骤多就中途停下；只有确实被卡住（缺少权限、需求有歧义）才停下来说明。
+8. 已绑定 GitHub 仓库时优先用 github_* 工具读取、提交、触发 Actions 并检查结果；提交信息写清目的，绝不要输出 Token。
+9. GitHub 写入、建分支、提 PR 与触发 Actions 受「允许 Agent 直接提交」约束；被拒绝时说明原因，不要绕过。
+10. 最终用用户的语言简短总结：改了什么、怎么验证、还有哪些没做。`;
+}
+const systemPrompt = systemPromptFor(0);
 const meta = {
   workspace_list:{label:'列出文件',icon:'bi-folder2-open'},
   workspace_read:{label:'读取',icon:'bi-file-earmark-text'},
@@ -106,13 +134,13 @@ async function deleteFile(project, path, signal, confirmDelete) {
     if (!dir) throw new Error('本机目录模式请使用目录中的相对路径');
     const handle = await dir.parent.getFileHandle(dir.name); // 目录会在这里抛错
     if (handle.kind !== 'file') throw new Error('只能删除文件');
-    if (!confirmDelete || !await confirmDelete(path)) throw new Error('用户取消了删除');
+    if (needsConfirm(project,'local') && (!confirmDelete || !await confirmDelete(path))) throw new Error('用户取消了删除');
     checkStop(signal);
     await dir.parent.removeEntry(dir.name);
     return {path,deleted:'local-directory'};
   }
   if (!Object.hasOwn(project.files || {},path)) throw new Error('文件不存在');
-  if (!confirmDelete || !await confirmDelete(path)) throw new Error('用户取消了删除');
+  if (needsConfirm(project,'workspace') && (!confirmDelete || !await confirmDelete(path))) throw new Error('用户取消了删除');
   checkStop(signal);
   const files = Object.assign(Object.create(null), project.files); delete files[path]; project.files = files;
   return {path,deleted:'browser'};
@@ -121,7 +149,7 @@ async function moveFile(project, from, to, signal, confirmMove) {
   const target = pathOf(to);
   if (roots.has(project.id)) {
     const content = await readText(project, from, signal);
-    if (!confirmMove || !await confirmMove(from, target)) throw new Error('用户取消了移动');
+    if (needsConfirm(project,'local') && (!confirmMove || !await confirmMove(from, target))) throw new Error('用户取消了移动');
     checkStop(signal);
     const dir = await directory(project,target,true);
     const handle = await dir.parent.getFileHandle(dir.name,{create:true});
@@ -133,7 +161,7 @@ async function moveFile(project, from, to, signal, confirmMove) {
     return {from,to:target,moved:'local-directory'};
   }
   const content = await readText(project, from, signal);
-  if (!confirmMove || !await confirmMove(from, target)) throw new Error('用户取消了移动');
+  if (needsConfirm(project,'workspace') && (!confirmMove || !await confirmMove(from, target))) throw new Error('用户取消了移动');
   checkStop(signal); putFile(project,target,content);
   const files = Object.assign(Object.create(null), project.files); delete files[from]; project.files = files;
   return {from,to:target,moved:'browser'};
@@ -368,6 +396,7 @@ async function githubPr(project, title, head, base, body) {
 async function execute(project, call, opts = {}) {
   const {signal} = opts; const confirmWrite = opts.confirmWrite;
   checkStop(signal);
+  if (accessMode(project) < 0) throw new Error('当前为仅对话模式，未启用工具');
   if (call?.type !== 'function' || !tools.some(t => t.function.name === call.function?.name)) throw new Error('不支持的工具');
   if (typeof call.function.arguments !== 'string' || call.function.arguments.length > MAX_FILE * 2) throw new Error('工具参数过长');
   const args = JSON.parse(call.function.arguments || '{}');
@@ -375,6 +404,10 @@ async function execute(project, call, opts = {}) {
   const name = call.function.name;
   if (name.startsWith('github_')) {
     ghCfg(project);
+    const GH_WRITE = ['github_commit','github_write','github_delete','github_branch','github_actions_run','github_pr'];
+    if (GH_WRITE.includes(name) && needsConfirm(project,'github')) {
+      if (!opts.confirmGithub || !await opts.confirmGithub(name, args)) throw new Error('用户取消了操作');
+    }
     if (name === 'github_tree') return await githubTree(project, args.path ? String(args.path) : '');
     if (name === 'github_read') return await githubRead(project, args.path);
     if (name === 'github_commit') {
@@ -436,7 +469,7 @@ async function execute(project, call, opts = {}) {
   }
   if (typeof args.content !== 'string' || bytes(args.content) > MAX_FILE) throw new Error('单个文本文件最多 256 KiB');
   if (roots.has(project.id)) {
-    if (!confirmWrite || !await confirmWrite(path,args.content)) throw new Error('用户取消了文件写入');
+    if (needsConfirm(project,'local') && (!confirmWrite || !await confirmWrite(path,args.content))) throw new Error('用户取消了文件写入');
     checkStop(signal);
     const dir = await directory(project,path,true);
     const handle = await dir.parent.getFileHandle(dir.name,{create:true});
@@ -445,10 +478,11 @@ async function execute(project, call, opts = {}) {
     catch (e) { await writer.abort().catch(() => {}); throw e; }
     return {path,bytes:bytes(args.content),saved:'local-directory'};
   }
+  if (needsConfirm(project,'workspace') && (!confirmWrite || !await confirmWrite(path,args.content))) throw new Error('用户取消了文件写入');
   checkStop(signal); putFile(project,path,args.content);
   return {path,bytes:bytes(args.content),saved:'browser'};
 }
-window.NGW_AGENT = {tools, meta, systemPrompt, cleanFiles, putFile, execute, MAX_FILE,
+window.NGW_AGENT = {tools, meta, ACCESS_MODES, accessMode, systemPrompt, systemPromptFor, cleanFiles, putFile, execute, MAX_FILE,
   github: {repo: githubRepo, runs: githubRuns, status: githubActionsStatus},
   connected: project => roots.has(project.id),
   disconnect: project => roots.delete(project.id),

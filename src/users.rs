@@ -63,7 +63,10 @@ pub fn email_of(user: &Value) -> String {
 pub fn identity_conflict(arr: &[Value], username: &str, email: &str) -> Option<&'static str> {
     let username = username.trim();
     let email = email.trim().to_lowercase();
-    if arr.iter().any(|u| util::str_or(u.get("username"), "").eq_ignore_ascii_case(username)) {
+    if arr
+        .iter()
+        .any(|u| util::str_or(u.get("username"), "").eq_ignore_ascii_case(username))
+    {
         return Some("用户名已存在");
     }
     if !email.is_empty() && arr.iter().any(|u| email_of(u) == email) {
@@ -72,24 +75,14 @@ pub fn identity_conflict(arr: &[Value], username: &str, email: &str) -> Option<&
     None
 }
 
-/// 账号或邮箱登录。兼容旧数据：历史邮箱用户名仍可直接登录。
-pub fn login_user(identity: &str) -> Option<Value> {
-    let key = identity.trim().to_lowercase();
-    if key.is_empty() {
-        return None;
-    }
+/// 邮箱登录查找：邮箱大小写不敏感，历史邮箱用户名仍可通过 email_of 兼容。
+pub fn user_by_email(email: &str) -> Option<Value> {
+    let email = normalize_email(email).ok()?;
     store()
         .load()
         .get("users")
         .and_then(Value::as_array)
-        .and_then(|arr| {
-            arr.iter()
-                .find(|u| {
-                    util::str_or(u.get("username"), "").eq_ignore_ascii_case(&key)
-                        || email_of(u) == key
-                })
-                .cloned()
-        })
+        .and_then(|arr| arr.iter().find(|u| email_of(u) == email).cloned())
 }
 
 // ---------------------------------------------------------------- 用户 CRUD
@@ -106,14 +99,16 @@ pub fn list_users() -> Vec<Value> {
                     let legacy_email = email_of(&row);
                     if let Some(o) = row.as_object_mut() {
                         if !legacy_email.is_empty() {
-                            o.entry("email".to_string()).or_insert(Value::String(legacy_email));
+                            o.entry("email".to_string())
+                                .or_insert(Value::String(legacy_email));
                         }
                         o.remove("password_hash"); // 口令哈希不出后台
-                        // 账本字段补齐（旧用户迁移为只读展示，不写盘）
+                                                   // 账本字段补齐（旧用户迁移为只读展示，不写盘）
                         let balance = util::round6(util::f64_or(o.get("balance"), 0.0));
                         o.entry("grant".to_string()).or_insert(json!(0.0));
                         o.entry("grant_total".to_string()).or_insert(json!(0.0));
-                        o.entry("recharge_total".to_string()).or_insert(json!(balance.max(0.0)));
+                        o.entry("recharge_total".to_string())
+                            .or_insert(json!(balance.max(0.0)));
                         o.entry("free_calls".to_string()).or_insert(json!(0));
                         o.entry("paid_calls".to_string()).or_insert(json!(0));
                         o.entry("total_cost".to_string()).or_insert(json!(0.0));
@@ -147,15 +142,26 @@ pub fn get_user_by_id(user_id: &str) -> Option<Value> {
 }
 
 /// 修改用户名并兼容历史邮箱账号：旧账号的邮箱会先迁移到 email 字段，避免改名后丢失找回密码能力。
-pub fn change_username(user_id: &str, username: &str, current_password: &str) -> Result<String, String> {
+pub fn change_username(
+    user_id: &str,
+    username: &str,
+    current_password: &str,
+) -> Result<String, String> {
     let username = validate_username(username)?;
     if current_password.chars().count() < 6 {
         return Err("当前密码不正确".into());
     }
     let mut result = Err("用户不存在或已停用".to_string());
     store().update(|db| {
-        let Some(arr) = db.get_mut("users").and_then(Value::as_array_mut) else { return; };
-        let Some(index) = arr.iter().position(|u| util::str_or(u.get("id"), "") == user_id) else { return; };
+        let Some(arr) = db.get_mut("users").and_then(Value::as_array_mut) else {
+            return;
+        };
+        let Some(index) = arr
+            .iter()
+            .position(|u| util::str_or(u.get("id"), "") == user_id)
+        else {
+            return;
+        };
         let user = arr[index].clone();
         if !user.get("enabled").map(util::truthy).unwrap_or(false) {
             result = Err("用户不存在或已停用".into());
@@ -166,14 +172,17 @@ pub fn change_username(user_id: &str, username: &str, current_password: &str) ->
             result = Err("当前密码不正确".into());
             return;
         }
-        if arr.iter().enumerate().any(|(i, u)| i != index && util::str_or(u.get("username"), "").eq_ignore_ascii_case(&username)) {
+        if arr.iter().enumerate().any(|(i, u)| {
+            i != index && util::str_or(u.get("username"), "").eq_ignore_ascii_case(&username)
+        }) {
             result = Err("用户名已存在".into());
             return;
         }
         let legacy_email = email_of(&user);
         if let Some(obj) = arr[index].as_object_mut() {
             if !legacy_email.is_empty() {
-                obj.entry("email".to_string()).or_insert(Value::from(legacy_email));
+                obj.entry("email".to_string())
+                    .or_insert(Value::from(legacy_email));
             }
             obj.insert("username".into(), Value::from(username.clone()));
             obj.insert("updated_at".into(), Value::from(util::now_i()));
@@ -183,45 +192,88 @@ pub fn change_username(user_id: &str, username: &str, current_password: &str) ->
     result
 }
 
-/// 登录后修改密码。成功后递增密码纪元，使旧会话与旧重置链接全部失效。
-pub fn change_password(user_id: &str, current_password: &str, new_password: &str) -> Result<(), String> {
+/// 邮箱验证码改密：验证码校验、一次性消费、密码更新与会话失效在同一事务内完成。
+/// 验证码错误时只累加尝试次数，超过 5 次立即作废。
+pub fn reset_with_code(email: &str, code: &str, new_password: &str) -> Result<(), String> {
+    let email = normalize_email(email)?;
     if new_password.chars().count() < 6 {
         return Err("新密码至少 6 位".into());
     }
-    let mut result = Err("用户不存在或已停用".to_string());
+    let code = code.trim().to_string();
+    let now = util::now_i();
+    let mut result = Err("验证码错误或已过期".to_string());
     store().update(|db| {
-        let mut changed = false;
-        {
-            let Some(arr) = db.get_mut("users").and_then(Value::as_array_mut) else { return; };
-            let Some(user) = arr.iter_mut().find(|u| util::str_or(u.get("id"), "") == user_id) else { return; };
-            if !user.get("enabled").map(util::truthy).unwrap_or(false) {
+        let Some(uid) = db
+            .get("users")
+            .and_then(Value::as_array)
+            .and_then(|arr| {
+                arr.iter().find(|u| {
+                    email_of(u) == email && u.get("enabled").map(util::truthy).unwrap_or(false)
+                })
+            })
+            .map(|u| util::str_or(u.get("id"), ""))
+        else {
+            return;
+        };
+        if uid.is_empty() {
+            return;
+        }
+        let valid = {
+            let Some(codes) = db.get_mut("password_codes").and_then(Value::as_object_mut) else {
+                return;
+            };
+            let Some(rec) = codes.get_mut(&email).and_then(Value::as_object_mut) else {
+                return;
+            };
+            if util::int_or(rec.get("exp"), 0) <= now || util::int_or(rec.get("attempts"), 0) >= 5 {
+                codes.remove(&email);
                 return;
             }
-            let hash = util::str_or(user.get("password_hash"), "");
-            if hash.is_empty() || !crate::store::verify_password(current_password, &hash) {
-                result = Err("当前密码不正确".into());
-                return;
+            let ok = code.len() == 6
+                && code.bytes().all(|b| b.is_ascii_digit())
+                && crate::webhttp::constant_time_token(&util::str_or(rec.get("code"), ""), &code);
+            if ok {
+                codes.remove(&email);
+            } else {
+                let attempts = util::int_or(rec.get("attempts"), 0).saturating_add(1);
+                rec.insert("attempts".into(), Value::from(attempts));
+                if attempts >= 5 {
+                    codes.remove(&email);
+                }
             }
-            let next_epoch = util::int_or(user.get("pw_epoch"), 0).saturating_add(1);
-            if let Some(obj) = user.as_object_mut() {
-                obj.insert("password_hash".into(), Value::from(crate::store::hash_password(new_password)));
-                obj.insert("pw_epoch".into(), json!(next_epoch));
-                obj.insert("updated_at".into(), Value::from(util::now_i()));
-                changed = true;
-            }
+            ok
+        };
+        if !valid {
+            return;
         }
-        if changed {
-            if let Some(resets) = db.get_mut("pw_resets").and_then(Value::as_array_mut) {
-                resets.retain(|r| util::str_or(r.get("uid"), "") != user_id);
-            }
-            result = Ok(());
+        let hash = crate::store::hash_password(new_password);
+        let Some(user) = db
+            .get_mut("users")
+            .and_then(Value::as_array_mut)
+            .and_then(|arr| {
+                arr.iter_mut()
+                    .find(|u| util::str_or(u.get("id"), "") == uid)
+            })
+        else {
+            return;
+        };
+        let next_epoch = util::int_or(user.get("pw_epoch"), 0).saturating_add(1);
+        if let Some(obj) = user.as_object_mut() {
+            obj.insert("password_hash".into(), Value::from(hash));
+            obj.insert("pw_epoch".into(), json!(next_epoch));
+            obj.insert("updated_at".into(), Value::from(now));
         }
+        if let Some(resets) = db.get_mut("pw_resets").and_then(Value::as_array_mut) {
+            resets.retain(|r| util::str_or(r.get("uid"), "") != uid);
+        }
+        result = Ok(());
     });
     result
 }
 
 fn find_user_mut<'a>(arr: &'a mut Vec<Value>, user_id: &str) -> Option<&'a mut Value> {
-    arr.iter_mut().find(|u| util::str_or(u.get("id"), "") == user_id)
+    arr.iter_mut()
+        .find(|u| util::str_or(u.get("id"), "") == user_id)
 }
 
 /// 管理员添加用户（不做自助注册）。返回 (用户行, 错误)。
@@ -237,13 +289,13 @@ pub fn add_user(
         Ok(v) => v,
         Err(e) => return (None, e),
     };
-    let email = if email.trim().is_empty() {
-        String::new()
-    } else {
-        match normalize_email(email) {
-            Ok(v) => v,
-            Err(e) => return (None, e),
-        }
+    // 登录只认邮箱：没有邮箱的账户建出来就无法登录，必须在创建时拦住。
+    if email.trim().is_empty() {
+        return (None, "请填写邮箱：邮箱用于登录和找回密码".into());
+    }
+    let email = match normalize_email(email) {
+        Ok(v) => v,
+        Err(e) => return (None, e),
     };
     if password.chars().count() < 6 {
         return (None, "密码至少 6 位".into());
@@ -296,9 +348,13 @@ pub fn user_op(user_id: &str, op: &str, body: &Value) -> (bool, String) {
     let mut disable_keys = false;
     let reset_hash = if op == "reset-password" {
         let password = util::str_or(body.get("password"), "");
-        if password.chars().count() < 6 { return (false, "密码至少 6 位".into()); }
+        if password.chars().count() < 6 {
+            return (false, "密码至少 6 位".into());
+        }
         Some(crate::store::hash_password(&password))
-    } else { None };
+    } else {
+        None
+    };
     let mut note: Option<(&'static str, f64, f64, String)> = None;
     store().update(|db| {
         users_mut(db, |arr| {
@@ -353,8 +409,16 @@ pub fn user_op(user_id: &str, op: &str, body: &Value) -> (bool, String) {
                     }
                     note = Some((
                         if kind == "grant" { "grant" } else { "recharge" },
-                        if kind == "grant" { util::round6(v) } else { 0.0 },
-                        if kind == "recharge" { util::round6(v) } else { 0.0 },
+                        if kind == "grant" {
+                            util::round6(v)
+                        } else {
+                            0.0
+                        },
+                        if kind == "recharge" {
+                            util::round6(v)
+                        } else {
+                            0.0
+                        },
                         "管理员发放".into(),
                     ));
                     ok = true;
@@ -391,7 +455,10 @@ pub fn user_op(user_id: &str, op: &str, body: &Value) -> (bool, String) {
                 "reset-password" => {
                     let next_epoch = user_pw_epoch(u).saturating_add(1);
                     if let Some(o) = u.as_object_mut() {
-                        o.insert("password_hash".into(), Value::from(reset_hash.as_ref().unwrap().clone()));
+                        o.insert(
+                            "password_hash".into(),
+                            Value::from(reset_hash.as_ref().unwrap().clone()),
+                        );
                         o.insert("pw_epoch".into(), json!(next_epoch));
                     }
                     ok = true;
@@ -478,7 +545,9 @@ pub fn user_session_from_row(secret: &str, user: &Value) -> String {
 fn user_session_info(secret: &str, cookie_value: &str) -> Option<(String, i64, i64, String)> {
     let (b64, sig) = cookie_value.split_once('.')?;
     use base64::Engine;
-    let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(b64).ok()?;
+    let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(b64)
+        .ok()?;
     let payload = String::from_utf8(payload).ok()?;
     let expect = crate::store::hmac_hex(secret.as_bytes(), format!("user:{}", payload).as_bytes());
     use subtle::ConstantTimeEq;
@@ -507,8 +576,7 @@ fn session_revoked(user: &Value, sid: &str, now: i64) -> bool {
         .and_then(|v| v.as_array())
         .map(|a| {
             a.iter().any(|r| {
-                util::str_or(r.get("sid"), "") == sid
-                    && util::int_or(r.get("exp"), 0) > now
+                util::str_or(r.get("sid"), "") == sid && util::int_or(r.get("exp"), 0) > now
             })
         })
         .unwrap_or(false)
@@ -557,9 +625,7 @@ pub fn revoke_user_session(user_id: &str, sid: &str) {
             *list = Value::Array(vec![]);
         }
         let a = list.as_array_mut().unwrap();
-        a.retain(|r| {
-            util::int_or(r.get("exp"), 0) > now && util::str_or(r.get("sid"), "") != sid
-        });
+        a.retain(|r| util::int_or(r.get("exp"), 0) > now && util::str_or(r.get("sid"), "") != sid);
         a.push(json!({"sid": sid, "exp": now + USER_SESSION_TTL}));
         if a.len() > 50 {
             let drop = a.len() - 50;
@@ -601,12 +667,6 @@ pub fn list_keys(user_id: &str) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-pub fn find_key(user_id: &str, key_id: &str) -> Option<Value> {
-    list_keys(user_id)
-        .into_iter()
-        .find(|t| t["id"] == json!(key_id))
-}
-
 pub fn add_key(user_id: &str, name: &str) -> Value {
     add_key_kind(user_id, name, "all")
 }
@@ -635,9 +695,15 @@ pub fn add_key_kind(user_id: &str, name: &str, kind: &str) -> Value {
     let mut over_limit = false;
     store().update(|db| {
         let obj = db.as_object_mut().unwrap();
-        let arr = obj.entry("user_tokens").or_insert_with(|| Value::Array(vec![]));
+        let arr = obj
+            .entry("user_tokens")
+            .or_insert_with(|| Value::Array(vec![]));
         if let Some(a) = arr.as_array_mut() {
-            if a.iter().filter(|t| util::str_or(t.get("user_id"), "") == user_id).count() >= MAX_KEYS_PER_USER {
+            if a.iter()
+                .filter(|t| util::str_or(t.get("user_id"), "") == user_id)
+                .count()
+                >= MAX_KEYS_PER_USER
+            {
                 over_limit = true;
                 return;
             }
@@ -693,12 +759,13 @@ pub fn lookup_user_key(key: &str) -> Option<(Value, Value)> {
     let tokens = db.get("user_tokens").and_then(|t| t.as_array())?;
     use subtle::ConstantTimeEq;
     // API Key 本身就是秘密：比较走常量时间，与其余令牌口径一致
-    let t = tokens
-        .iter()
-        .find(|t| {
-            let matches: bool = util::str_or(t.get("key"), "").as_bytes().ct_eq(key.as_bytes()).into();
-            matches && t.get("enabled").map(util::truthy).unwrap_or(false)
-        })?;
+    let t = tokens.iter().find(|t| {
+        let matches: bool = util::str_or(t.get("key"), "")
+            .as_bytes()
+            .ct_eq(key.as_bytes())
+            .into();
+        matches && t.get("enabled").map(util::truthy).unwrap_or(false)
+    })?;
     let user_id = util::str_or(t.get("user_id"), "");
     let u = auth_user(&user_id)?;
     Some((u, t.clone()))
@@ -726,7 +793,11 @@ pub fn ensure_test_key(user_id: &str) -> Option<String> {
     }
     let row = add_key(user_id, "WebClaw");
     let k = util::str_or(row.get("key"), "");
-    if k.is_empty() { None } else { Some(k) }
+    if k.is_empty() {
+        None
+    } else {
+        Some(k)
+    }
 }
 
 // ---------------------------------------------------------------- 金额与账本
@@ -762,7 +833,11 @@ pub fn wallet_row(u: &Value) -> Value {
 pub fn credit(user: &mut Value, kind: &str, amount: f64) {
     let amt = util::round6(amount.max(0.0));
     let cur_key = if kind == "grant" { "grant" } else { "balance" };
-    let total_key = if kind == "grant" { "grant_total" } else { "recharge_total" };
+    let total_key = if kind == "grant" {
+        "grant_total"
+    } else {
+        "recharge_total"
+    };
     if let Some(o) = user.as_object_mut() {
         let cur = util::f64_or(o.get(cur_key), 0.0);
         o.insert(cur_key.into(), json!(util::round6(cur + amt)));
@@ -808,7 +883,9 @@ pub fn fund_log(db: &mut Value, user_id: &str, kind: &str, dg: f64, dr: f64, not
         Some(o) => o,
         None => return,
     };
-    let arr = obj.entry("fund_logs").or_insert_with(|| Value::Array(vec![]));
+    let arr = obj
+        .entry("fund_logs")
+        .or_insert_with(|| Value::Array(vec![]));
     // +0.0 归一化负零：round6(0.0) 在扣减路径可能产生 -0.0，序列化后前端显示 "-0.0000"
     let dg = util::round6(dg) + 0.0;
     let dr = util::round6(dr) + 0.0;
@@ -871,18 +948,26 @@ fn legacy_sign_get(day: &str, user_id: &str) -> Result<Option<f64>, String> {
     let obj = doc.as_object().ok_or("签到记录格式错误，请联系管理员")?;
     match obj.get(user_id) {
         None => Ok(None),
-        Some(v) => v.as_f64().filter(|a| a.is_finite() && *a >= 0.0).map(Some).ok_or_else(|| "签到金额记录无效，请联系管理员".into()),
+        Some(v) => v
+            .as_f64()
+            .filter(|a| a.is_finite() && *a >= 0.0)
+            .map(Some)
+            .ok_or_else(|| "签到金额记录无效，请联系管理员".into()),
     }
 }
 
 /// 新签到标记和奖励保存在同一用户行；旧每日文件保持只读兼容。
 pub fn sign_record(db: &Value, uid: &str, day: &str) -> Result<Option<f64>, String> {
-    let user = db.get("users").and_then(Value::as_array).and_then(|a| a.iter().find(|u| u["id"] == uid)).ok_or("用户不存在")?;
+    let user = db
+        .get("users")
+        .and_then(Value::as_array)
+        .and_then(|a| a.iter().find(|u| u["id"] == uid))
+        .ok_or("用户不存在")?;
     let last_day = util::str_or(user.get("last_sign_day"), "");
     if last_day.as_str() >= day {
         return Ok(Some(util::f64_or(user.get("last_sign_amount"), 0.0)));
     }
-    legacy_sign_get(day,uid)
+    legacy_sign_get(day, uid)
 }
 
 /// 签到设置（config）：sign_enabled 默认关；sign_min/sign_max 默认 0.001/0.01。
@@ -897,24 +982,38 @@ pub fn sign_config(cfg: &Value) -> (bool, f64, f64) {
 /// 返回 (ok, 消息, 金额)。
 pub fn sign_today(uid: &str) -> (bool, String, f64) {
     let result = store().reward_transaction(|db| {
-        let (enabled,min,max) = sign_config(db.get("config").unwrap_or(&Value::Null));
-        if !enabled { return Err("签到未开启".into()); }
+        let (enabled, min, max) = sign_config(db.get("config").unwrap_or(&Value::Null));
+        if !enabled {
+            return Err("签到未开启".into());
+        }
         let day = crate::util::local_day(crate::util::now_i());
-        let index = db.get("users").and_then(Value::as_array).and_then(|a| a.iter().position(|u|
-            u["id"] == uid && u.get("enabled").map(util::truthy).unwrap_or(false))).ok_or("用户不存在或已停用")?;
-        if sign_record(db,uid,&day)?.is_some() { return Err("今天已经签到过了".into()); }
+        let index = db
+            .get("users")
+            .and_then(Value::as_array)
+            .and_then(|a| {
+                a.iter().position(|u| {
+                    u["id"] == uid && u.get("enabled").map(util::truthy).unwrap_or(false)
+                })
+            })
+            .ok_or("用户不存在或已停用")?;
+        if sign_record(db, uid, &day)?.is_some() {
+            return Err("今天已经签到过了".into());
+        }
         // 以整数微元抽样，使配置两端都可取得，不受浮点量化边界影响。
         let lo = (min * 1_000_000.0).round() as i64;
         let hi = (max * 1_000_000.0).round() as i64;
         let amount = rand::Rng::gen_range(&mut rand::thread_rng(), lo..=hi) as f64 / 1_000_000.0;
         let user = &mut db["users"][index];
-        credit(user,"grant",amount);
+        credit(user, "grant", amount);
         user["last_sign_day"] = json!(day);
         user["last_sign_amount"] = json!(amount);
-        fund_log(db,uid,"sign",amount,0.0,"每日签到");
+        fund_log(db, uid, "sign", amount, 0.0, "每日签到");
         Ok(amount)
     });
-    match result { Ok(amount) => (true,"签到成功".into(),amount), Err(e) => (false,e,0.0) }
+    match result {
+        Ok(amount) => (true, "签到成功".into(), amount),
+        Err(e) => (false, e, 0.0),
+    }
 }
 
 // ---------------------------------------------------------------- 邮箱注册与找回
@@ -926,6 +1025,41 @@ pub fn email_code_create(email: &str) -> Result<String, String> {
     email_code_create_with_username(email, "")
 }
 
+/// 创建已登录用户的密码修改验证码。验证码独立于注册验证码，避免用途混淆。
+pub fn password_code_create(email: &str) -> Result<String, String> {
+    let email = normalize_email(email)?;
+    let now = util::now_i();
+    let code = format!(
+        "{:06}",
+        rand::Rng::gen_range::<i64, _>(&mut rand::thread_rng(), 0..1_000_000)
+    );
+    let mut created = false;
+    store().update(|db| {
+        let obj = db.as_object_mut().unwrap();
+        let codes = obj
+            .entry("password_codes")
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        if let Some(map) = codes.as_object_mut() {
+            if let Some(prev) = map.get(&email).and_then(Value::as_object) {
+                if now - util::int_or(prev.get("issued"), 0) < 60 {
+                    return;
+                }
+            }
+            map.insert(
+                email.clone(),
+                json!({"code": code, "issued": now, "exp": now + 600, "attempts": 0}),
+            );
+            map.retain(|_, v| util::int_or(v.get("exp"), 0) > now);
+            created = true;
+        }
+    });
+    if created {
+        Ok(code)
+    } else {
+        Err("发送过于频繁，请 1 分钟后再试".into())
+    }
+}
+
 /// 创建注册验证码并绑定待注册用户名，防止拿到邮箱验证码后替换用户名。
 pub fn email_code_create_with_username(email: &str, username: &str) -> Result<String, String> {
     let email = normalize_email(email)?;
@@ -935,10 +1069,15 @@ pub fn email_code_create_with_username(email: &str, username: &str) -> Result<St
         validate_username(username)?
     };
     let now = util::now_i();
-    let code = format!("{:06}", rand::Rng::gen_range::<i64, _>(&mut rand::thread_rng(), 0..1000000));
+    let code = format!(
+        "{:06}",
+        rand::Rng::gen_range::<i64, _>(&mut rand::thread_rng(), 0..1000000)
+    );
     store().update(|db| {
         let obj = db.as_object_mut().unwrap();
-        let m = obj.entry("email_codes").or_insert_with(|| Value::Object(serde_json::Map::new()));
+        let m = obj
+            .entry("email_codes")
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
         if let Some(o) = m.as_object_mut() {
             if let Some(prev) = o.get(&email).and_then(|v| v.as_object()) {
                 let issued = util::int_or(prev.get("issued"), 0);
@@ -946,12 +1085,15 @@ pub fn email_code_create_with_username(email: &str, username: &str) -> Result<St
                     return;
                 }
             }
-            o.insert(email.clone(), json!({
-                "code": code,
-                "username": username,
-                "exp": now + 600,
-                "issued": now
-            }));
+            o.insert(
+                email.clone(),
+                json!({
+                    "code": code,
+                    "username": username,
+                    "exp": now + 600,
+                    "issued": now
+                }),
+            );
             o.retain(|_, v| util::int_or(v.get("exp"), 0) > now);
         }
     });
@@ -968,12 +1110,15 @@ pub fn email_code_create_with_username(email: &str, username: &str) -> Result<St
 }
 
 fn registration_code_matches(db: &Value, email: &str, code: &str, now: i64) -> bool {
-    db.get("email_codes").and_then(|v| v.get(email)).is_some_and(|rec| {
-        util::int_or(rec.get("exp"), 0) > now
-            && util::int_or(rec.get("attempts"), 0) < 5
-            && code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit())
-            && crate::webhttp::constant_time_token(&util::str_or(rec.get("code"), ""), code)
-    })
+    db.get("email_codes")
+        .and_then(|v| v.get(email))
+        .is_some_and(|rec| {
+            util::int_or(rec.get("exp"), 0) > now
+                && util::int_or(rec.get("attempts"), 0) < 5
+                && code.len() == 6
+                && code.bytes().all(|b| b.is_ascii_digit())
+                && crate::webhttp::constant_time_token(&util::str_or(rec.get("code"), ""), code)
+        })
 }
 
 /// 兼容旧调用：没有绑定用户名的历史验证码仍生成邮箱作为 legacy username。
@@ -1001,7 +1146,8 @@ pub fn email_register_with_username(
         Err(e) => return (None, e),
     };
     let username_raw = username.trim();
-    let legacy_email_username = username_raw.eq_ignore_ascii_case(&email) && username_raw.contains('@');
+    let legacy_email_username =
+        username_raw.eq_ignore_ascii_case(&email) && username_raw.contains('@');
     let username = if legacy_email_username {
         username_raw.to_string()
     } else {
@@ -1023,7 +1169,11 @@ pub fn email_register_with_username(
             }
         }
     }
-    if !cfgc.get("reg_email_enabled").map(util::truthy).unwrap_or(false) {
+    if !cfgc
+        .get("reg_email_enabled")
+        .map(util::truthy)
+        .unwrap_or(false)
+    {
         return (None, "邮箱注册未开放".into());
     }
     let code = code.trim();
@@ -1052,11 +1202,14 @@ pub fn email_register_with_username(
         }
     });
     if !code_ok {
-        return (None, if !code_user.is_empty() {
-            "用户名与发送验证码时不一致，请重新获取验证码".into()
-        } else {
-            "验证码错误或已过期，请重新获取验证码".into()
-        });
+        return (
+            None,
+            if !code_user.is_empty() {
+                "用户名与发送验证码时不一致，请重新获取验证码".into()
+            } else {
+                "验证码错误或已过期，请重新获取验证码".into()
+            },
+        );
     }
     let row = json!({
         "id": format!("u8_{}", util::rand_hex(6)),
@@ -1101,19 +1254,26 @@ pub fn email_register_with_username(
 /// 生成找回密码令牌（15 分钟有效），返回 (token, uid)。
 pub fn reset_token_create(email: &str) -> Option<(String, String)> {
     let email = email.trim().to_lowercase();
-    let u = store().load().get("users").and_then(|a| a.as_array()).and_then(|a| {
-        a.iter().find(|u| email_of(u) == email).cloned()
-    })?;
+    let u = store()
+        .load()
+        .get("users")
+        .and_then(|a| a.as_array())
+        .and_then(|a| a.iter().find(|u| email_of(u) == email).cloned())?;
     let uid = util::str_or(u.get("id"), "");
     let token = util::rand_hex(24);
     let epoch = user_pw_epoch(&u);
     let now = util::now_i();
     store().update(|db| {
         let obj = db.as_object_mut().unwrap();
-        let arr = obj.entry("pw_resets").or_insert_with(|| Value::Array(vec![]));
+        let arr = obj
+            .entry("pw_resets")
+            .or_insert_with(|| Value::Array(vec![]));
         if let Some(a) = arr.as_array_mut() {
             a.retain(|r| util::int_or(r.get("exp"), 0) > now);
-            a.insert(0, json!({"token": token, "uid": uid, "exp": now + 900, "pw_epoch":epoch}));
+            a.insert(
+                0,
+                json!({"token": token, "uid": uid, "exp": now + 900, "pw_epoch":epoch}),
+            );
             a.truncate(200);
         }
     });
@@ -1121,13 +1281,19 @@ pub fn reset_token_create(email: &str) -> Option<(String, String)> {
 }
 
 fn reset_user_id(db: &Value, token: &str, now: i64) -> Option<String> {
-    if token.is_empty() { return None; }
+    if token.is_empty() {
+        return None;
+    }
     let record = db.get("pw_resets")?.as_array()?.iter().find(|r| {
         util::int_or(r.get("exp"), 0) > now
             && crate::webhttp::constant_time_token(&util::str_or(r.get("token"), ""), token)
     })?;
     let uid = util::str_or(record.get("uid"), "");
-    let user = db.get("users")?.as_array()?.iter().find(|u| util::str_or(u.get("id"), "") == uid)?;
+    let user = db
+        .get("users")?
+        .as_array()?
+        .iter()
+        .find(|u| util::str_or(u.get("id"), "") == uid)?;
     // Legacy records use epoch zero. A persisted password change invalidates every old link
     // even if the mail table has not yet been flushed after a crash.
     (user_pw_epoch(user) == util::int_or(record.get("pw_epoch"), 0)).then_some(uid)
@@ -1144,7 +1310,9 @@ pub fn reset_with_token(token: &str, password: &str) -> Result<(), String> {
     let hash = crate::store::hash_password(password);
     let mut done = false;
     store().update(|db| {
-        let Some(uid) = reset_user_id(db, token, util::now_i()) else { return; };
+        let Some(uid) = reset_user_id(db, token, util::now_i()) else {
+            return;
+        };
         users_mut(db, |arr| {
             if let Some(u) = find_user_mut(arr, &uid) {
                 let next_epoch = util::int_or(u.get("pw_epoch"), 0).saturating_add(1);
@@ -1162,28 +1330,47 @@ pub fn reset_with_token(token: &str, password: &str) -> Result<(), String> {
             }
         }
     });
-    if done { Ok(()) } else { Err("重置链接无效或已过期".into()) }
+    if done {
+        Ok(())
+    } else {
+        Err("重置链接无效或已过期".into())
+    }
 }
 
 // ---------------------------------------------------------------- 计费与限速
 
 /// 原始价格规则；数值兼容旧版元/次，token 对象为元/百万 token。
 pub fn pricing_for(upstream_id: &str, model: &str) -> Value {
-    crate::upstreams::all_upstreams().iter().find(|u| util::str_or(u.get("id"), "") == upstream_id)
-        .and_then(|u| u.get("prices").and_then(|p| p.get(model))).cloned().unwrap_or(json!(0))
+    crate::upstreams::all_upstreams()
+        .iter()
+        .find(|u| util::str_or(u.get("id"), "") == upstream_id)
+        .and_then(|u| u.get("prices").and_then(|p| p.get(model)))
+        .cloned()
+        .unwrap_or(json!(0))
 }
 
 /// 该模型在任一启用渠道上是否收费（用于请求前置的余额检查）。
 pub fn model_is_paid(model: &str) -> bool {
     let db = store().load();
     let cfg = db.get("config").unwrap_or(&Value::Null);
-    let global_hide = cfg.get("hide_mapped_names").map(util::truthy).unwrap_or(true);
+    let global_hide = cfg
+        .get("hide_mapped_names")
+        .map(util::truthy)
+        .unwrap_or(true);
     let transparent = crate::upstreams::transparent_upstream(cfg);
-    db.get("upstreams").and_then(Value::as_array).is_some_and(|ups| ups.iter().any(|u| {
-        u.get("enabled").map(util::truthy).unwrap_or(false)
-            && crate::upstreams::channel_serves_model(u, model, global_hide, transparent)
-            && crate::billing::paid(u.get("prices").and_then(|p| p.get(model)).unwrap_or(&Value::Null))
-    }))
+    db.get("upstreams")
+        .and_then(Value::as_array)
+        .is_some_and(|ups| {
+            ups.iter().any(|u| {
+                u.get("enabled").map(util::truthy).unwrap_or(false)
+                    && crate::upstreams::channel_serves_model(u, model, global_hide, transparent)
+                    && crate::billing::paid(
+                        u.get("prices")
+                            .and_then(|p| p.get(model))
+                            .unwrap_or(&Value::Null),
+                    )
+            })
+        })
 }
 
 /// 路由名只要有一条符合 Key 类型的可达成员，就应出现在该 Key 的模型列表。
@@ -1191,10 +1378,27 @@ pub fn key_allows_model(kind: &str, model: &str) -> bool {
     let db = store().load();
     let cfg = db.get("config").unwrap_or(&Value::Null);
     let chains = crate::upstreams::parse_model_chains(cfg);
-    let members = chains.iter().find(|c| c.name == model).map(|c|c.members.clone()).unwrap_or_else(||vec![model.into()]);
-    members.iter().filter(|m| !chains.iter().any(|c| &c.name == *m))
-        .filter(|m| crate::upstreams::model_routable(m, cfg.get("hide_mapped_names").map(util::truthy).unwrap_or(true)))
-        .any(|m| match kind { "free" => !model_is_paid(m), "paid" => model_is_paid(m), _ => true })
+    let members = chains
+        .iter()
+        .find(|c| c.name == model)
+        .map(|c| c.members.clone())
+        .unwrap_or_else(|| vec![model.into()]);
+    members
+        .iter()
+        .filter(|m| !chains.iter().any(|c| &c.name == *m))
+        .filter(|m| {
+            crate::upstreams::model_routable(
+                m,
+                cfg.get("hide_mapped_names")
+                    .map(util::truthy)
+                    .unwrap_or(true),
+            )
+        })
+        .any(|m| match kind {
+            "free" => !model_is_paid(m),
+            "paid" => model_is_paid(m),
+            _ => true,
+        })
 }
 
 /// 用户级每分钟滑动窗口限速。kind: "free" / "paid"。
@@ -1215,9 +1419,7 @@ pub fn check_user_rpm(user_id: &str, kind: &str, rpm: i64) -> Result<(), f64> {
             *all = Value::Object(Obj::new());
         }
         let m = all.as_object_mut().unwrap();
-        let ent = m
-            .entry(user_id.to_string())
-            .or_insert_with(|| json!({}));
+        let ent = m.entry(user_id.to_string()).or_insert_with(|| json!({}));
         if !ent.is_object() {
             *ent = json!({});
         }
@@ -1266,7 +1468,9 @@ pub fn bill(
     stream: bool,
     pricing_override: Option<&Value>,
 ) -> f64 {
-    let pricing = pricing_override.cloned().unwrap_or_else(|| pricing_for(channel_id, model));
+    let pricing = pricing_override
+        .cloned()
+        .unwrap_or_else(|| pricing_for(channel_id, model));
     let cached_tok = cached_tok.clamp(0, in_tok.max(0));
     let cost = crate::billing::cost(&pricing, in_tok, out_tok, cached_tok);
     let now = util::now_i();
@@ -1302,42 +1506,58 @@ pub fn bill(
     store().update(|db| {
         // 旧版混存表（单数组、全局上限）拆分为付费/免费两张表（caps 已在锁外读取）
         split_legacy_user_logs(db, legacy_caps);
-        let day=chrono::Utc::now().date_naive().to_string();
-        if !db["device_usage"].is_object() {db["device_usage"]=json!({});}
-        if !db["device_usage"][user_id].is_object() {db["device_usage"][user_id]=json!({});}
-        let days=db["device_usage"][user_id].as_object_mut().unwrap();
-        let cutoff=(chrono::Utc::now().date_naive()-chrono::Duration::days(90)).to_string();
-        days.retain(|d,_|d>=&cutoff);
-        let r=days.entry(day).or_insert_with(||json!({"requests":0,"input_tokens":0,"output_tokens":0,"cost":0.0}));
-        r["requests"]=json!(r["requests"].as_i64().unwrap_or(0)+1);
-        r["input_tokens"]=json!(r["input_tokens"].as_i64().unwrap_or(0)+in_tok.max(0));
-        r["output_tokens"]=json!(r["output_tokens"].as_i64().unwrap_or(0)+out_tok.max(0));
-        r["cost"]=json!(util::round6(r["cost"].as_f64().unwrap_or(0.0)+cost));
         // 调用看板：按本地日聚合计费口径（金额/Token/付费与免费/渠道）
         {
             let day = util::local_day(now);
-            if !db["stats"].is_object() { db["stats"] = json!({}); }
+            if !db["stats"].is_object() {
+                db["stats"] = json!({});
+            }
             let stats = db["stats"].as_object_mut().unwrap();
-            let d = stats.entry(day).or_insert_with(|| json!({"total":0,"success":0,"fail":0,"models":{}}));
-            if !d.is_object() { *d = json!({"total":0,"success":0,"fail":0,"models":{}}); }
+            let d = stats
+                .entry(day)
+                .or_insert_with(|| json!({"total":0,"success":0,"fail":0,"models":{}}));
+            if !d.is_object() {
+                *d = json!({"total":0,"success":0,"fail":0,"models":{}});
+            }
             let o = d.as_object_mut().unwrap();
-            o.insert("billed".into(), Value::from(util::int_or(o.get("billed"), 0) + 1));
-            o.insert("cost".into(), json!(util::round6(util::f64_or(o.get("cost"), 0.0) + cost)));
-            for (k, v) in [("in_tok", in_tok), ("out_tok", out_tok), ("cached_tok", cached_tok)] {
+            o.insert(
+                "billed".into(),
+                Value::from(util::int_or(o.get("billed"), 0) + 1),
+            );
+            o.insert(
+                "cost".into(),
+                json!(util::round6(util::f64_or(o.get("cost"), 0.0) + cost)),
+            );
+            for (k, v) in [
+                ("in_tok", in_tok),
+                ("out_tok", out_tok),
+                ("cached_tok", cached_tok),
+            ] {
                 o.insert(k.into(), Value::from(util::int_or(o.get(k), 0) + v.max(0)));
             }
             let kind = if cost > 0.0 { "paid" } else { "free" };
             o.insert(kind.into(), Value::from(util::int_or(o.get(kind), 0) + 1));
-            let ch = if channel_id.is_empty() { "-" } else { channel_id };
+            let ch = if channel_id.is_empty() {
+                "-"
+            } else {
+                channel_id
+            };
             let channels = o.entry("channels").or_insert_with(|| json!({}));
-            if !channels.is_object() { *channels = json!({}); }
+            if !channels.is_object() {
+                *channels = json!({});
+            }
             let cm = channels.as_object_mut().unwrap();
             cm.insert(ch.into(), Value::from(util::int_or(cm.get(ch), 0) + 1));
             if !model.is_empty() {
                 let model_cost = o.entry("model_cost").or_insert_with(|| json!({}));
-                if !model_cost.is_object() { *model_cost = json!({}); }
+                if !model_cost.is_object() {
+                    *model_cost = json!({});
+                }
                 let mm = model_cost.as_object_mut().unwrap();
-                mm.insert(model.into(), json!(util::round6(util::f64_or(mm.get(model), 0.0) + cost)));
+                mm.insert(
+                    model.into(),
+                    json!(util::round6(util::f64_or(mm.get(model), 0.0) + cost)),
+                );
             }
         }
         // 日志：插入该用户的分表，并只把「该用户」的条数截到保留上限
@@ -1370,7 +1590,11 @@ pub fn bill(
                         paid_split = debit_bill(u, cost);
                     }
                     if let Some(o) = u.as_object_mut() {
-                        let kind_key = if cost > 0.0 { "paid_calls" } else { "free_calls" };
+                        let kind_key = if cost > 0.0 {
+                            "paid_calls"
+                        } else {
+                            "free_calls"
+                        };
                         let n = util::int_or(o.get(kind_key), 0);
                         o.insert(kind_key.into(), json!(n + 1));
                         let tc = util::f64_or(o.get("total_cost"), 0.0);
@@ -1399,8 +1623,12 @@ pub fn bill(
 /// caps 由调用方传入：本函数只在 store().update() 闭包内运行，内部再调 store().load()
 /// 会自锁（Mutex 不可重入，实测整实例挂死）。
 fn split_legacy_user_logs(db: &mut Value, caps: (usize, usize)) {
-    let Some(obj) = db.as_object_mut() else { return };
-    let Some(legacy) = obj.remove("user_logs") else { return };
+    let Some(obj) = db.as_object_mut() else {
+        return;
+    };
+    let Some(legacy) = obj.remove("user_logs") else {
+        return;
+    };
     let arr = legacy.as_array().cloned().unwrap_or_default();
     let (paid_cap, free_cap) = caps;
     let mut paid: Vec<Value> = Vec::new();
@@ -1438,7 +1666,9 @@ fn split_legacy_user_logs(db: &mut Value, caps: (usize, usize)) {
 fn retain_user_logs(rows: &mut Vec<Value>, cap: usize) {
     let mut counts: HashMap<String, usize> = HashMap::new();
     rows.retain(|row| {
-        let count = counts.entry(util::str_or(row.get("user_id"), "")).or_default();
+        let count = counts
+            .entry(util::str_or(row.get("user_id"), ""))
+            .or_default();
         *count += 1;
         *count <= cap
     });
@@ -1456,9 +1686,17 @@ pub fn migrate_user_fields_once() {
             .and_then(|u| u.as_array())
             .map(|a| {
                 a.iter().any(|u| {
-                    !u.as_object().map(|o| o.contains_key("grant")).unwrap_or(false)
-                        || !u.as_object().map(|o| o.contains_key("total_cost")).unwrap_or(false)
-                        || !u.as_object().map(|o| o.contains_key("free_calls")).unwrap_or(false)
+                    !u.as_object()
+                        .map(|o| o.contains_key("grant"))
+                        .unwrap_or(false)
+                        || !u
+                            .as_object()
+                            .map(|o| o.contains_key("total_cost"))
+                            .unwrap_or(false)
+                        || !u
+                            .as_object()
+                            .map(|o| o.contains_key("free_calls"))
+                            .unwrap_or(false)
                 })
             })
             .unwrap_or(false)
@@ -1481,7 +1719,9 @@ pub fn migrate_user_fields_once() {
         }
     }
     store().update(|db| {
-        let Some(arr) = db.get_mut("users").and_then(|u| u.as_array_mut()) else { return };
+        let Some(arr) = db.get_mut("users").and_then(|u| u.as_array_mut()) else {
+            return;
+        };
         for u in arr.iter_mut() {
             let Some(o) = u.as_object_mut() else { continue };
             let balance = util::round6(util::f64_or(o.get("balance"), 0.0)).max(0.0);
@@ -1499,9 +1739,19 @@ pub fn migrate_user_fields_once() {
             let need_calls = !o.contains_key("free_calls") || !o.contains_key("paid_calls");
             let need_cost = !o.contains_key("total_cost");
             if need_calls || need_cost {
-                let back_paid = paid_rows.iter().filter(|(u, _, k)| *u == uid && *k == 1).count() as i64;
-                let back_free = paid_rows.iter().filter(|(u, _, k)| *u == uid && *k == 0).count() as i64;
-                let back_cost: f64 = paid_rows.iter().filter(|(u, _, _)| *u == uid).map(|(_, c, _)| *c).sum();
+                let back_paid = paid_rows
+                    .iter()
+                    .filter(|(u, _, k)| *u == uid && *k == 1)
+                    .count() as i64;
+                let back_free = paid_rows
+                    .iter()
+                    .filter(|(u, _, k)| *u == uid && *k == 0)
+                    .count() as i64;
+                let back_cost: f64 = paid_rows
+                    .iter()
+                    .filter(|(u, _, _)| *u == uid)
+                    .map(|(_, c, _)| *c)
+                    .sum();
                 if !o.contains_key("paid_calls") {
                     o.insert("paid_calls".into(), json!(back_paid));
                 }
@@ -1548,7 +1798,12 @@ fn legacy_log_caps() -> (usize, usize) {
 pub fn user_logs_page(user_id: &str, kind: &str, page: i64, per: usize) -> (Vec<Value>, i64) {
     {
         // 旧版混存表迁移（存在才写一次）
-        let has_legacy = store().load().get("user_logs").and_then(|l| l.as_array()).map(|a| !a.is_empty()).unwrap_or(false);
+        let has_legacy = store()
+            .load()
+            .get("user_logs")
+            .and_then(|l| l.as_array())
+            .map(|a| !a.is_empty())
+            .unwrap_or(false);
         if has_legacy {
             let caps = legacy_log_caps();
             store().update(|db| split_legacy_user_logs(db, caps));
@@ -1593,21 +1848,30 @@ fn consider_recent(best: &mut Option<(f64, Vec<i64>)>, rec: &Value) {
         return;
     }
     let ratio = nums.iter().filter(|v| **v != 0).count() as f64 / nums.len() as f64;
-    let better = best
-        .as_ref()
-        .map_or(true, |(r, old)| ratio > *r || (ratio == *r && nums.len() > old.len()));
+    let better = best.as_ref().map_or(true, |(r, old)| {
+        ratio > *r || (ratio == *r && nums.len() > old.len())
+    });
     if better {
         *best = Some((ratio, nums));
     }
 }
 
-/// 模型广场：对外可用模型 + 价格（取各渠道最低价；无价 = 免费）。
+/// 全站模型广场：对外可用模型 + 价格（取各渠道最低价；无价 = 免费）。
+/// 健康度、延迟、实测吞吐与近期请求均聚合全部用户及网关请求，不按 user_id 过滤。
 pub fn model_square() -> Vec<Value> {
     let db = store().load();
     let limits = crate::upstreams::parse_model_limits(db.get("config").unwrap_or(&Value::Null));
-    let transparent = crate::upstreams::transparent_upstream(db.get("config").unwrap_or(&Value::Null));
-    let ups = db.get("upstreams").and_then(|u| u.as_array()).cloned().unwrap_or_default();
-    let global_hide = db.pointer("/config/hide_mapped_names").map(util::truthy).unwrap_or(true);
+    let transparent =
+        crate::upstreams::transparent_upstream(db.get("config").unwrap_or(&Value::Null));
+    let ups = db
+        .get("upstreams")
+        .and_then(|u| u.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let global_hide = db
+        .pointer("/config/hide_mapped_names")
+        .map(util::truthy)
+        .unwrap_or(true);
     let cfg = db.get("config").unwrap_or(&Value::Null);
     let auto_routes = crate::routing::auto_routes(cfg);
     let auto_prices: HashMap<String, Value> = auto_routes
@@ -1621,17 +1885,28 @@ pub fn model_square() -> Vec<Value> {
         if !u.get("enabled").map(util::truthy).unwrap_or(false) {
             continue;
         }
-        let prices = u.get("prices").and_then(|p| p.as_object()).cloned().unwrap_or_default();
+        let prices = u
+            .get("prices")
+            .and_then(|p| p.as_object())
+            .cloned()
+            .unwrap_or_default();
         let models: Vec<String> = u
             .get("models")
             .and_then(|m| m.as_array())
             .map(|a| a.iter().map(|m| util::str_or(Some(m), "")).collect())
             .unwrap_or_default();
         for m in models {
-            if m.is_empty() || !crate::upstreams::channel_serves_model(u, &m, global_hide, transparent) {
+            if m.is_empty()
+                || !crate::upstreams::channel_serves_model(u, &m, global_hide, transparent)
+            {
                 continue;
             }
-            let price = crate::billing::cost(prices.get(&m).unwrap_or(&Value::Null), 1_000_000, 1_000_000, 0);
+            let price = crate::billing::cost(
+                prices.get(&m).unwrap_or(&Value::Null),
+                1_000_000,
+                1_000_000,
+                0,
+            );
             let e = best.entry(m.clone()).or_insert(f64::INFINITY);
             if price < *e {
                 *e = price;
@@ -1647,7 +1922,12 @@ pub fn model_square() -> Vec<Value> {
                 if !crate::upstreams::channel_serves_model(u, alias, global_hide, transparent) {
                     continue;
                 }
-                let price = crate::billing::cost(prices.get(alias).unwrap_or(&Value::Null), 1_000_000, 1_000_000, 0);
+                let price = crate::billing::cost(
+                    prices.get(alias).unwrap_or(&Value::Null),
+                    1_000_000,
+                    1_000_000,
+                    0,
+                );
                 let e = best.entry(alias.clone()).or_insert(f64::INFINITY);
                 if price < *e {
                     *e = price;
@@ -1662,7 +1942,10 @@ pub fn model_square() -> Vec<Value> {
     // 价格取成员最低价（有免费成员即为免费）；上下文/速度按路由名自己的标注
     {
         let cfg = db.get("config").cloned().unwrap_or(Value::Null);
-        let global_hide = cfg.get("hide_mapped_names").map(util::truthy).unwrap_or(true);
+        let global_hide = cfg
+            .get("hide_mapped_names")
+            .map(util::truthy)
+            .unwrap_or(true);
         for c in crate::upstreams::parse_model_chains(&cfg) {
             if order.contains(&c.name) {
                 continue;
@@ -1671,7 +1954,12 @@ pub fn model_square() -> Vec<Value> {
                 || c.members.iter().any(|mem| {
                     ups.iter().any(|u| {
                         u.get("enabled").map(util::truthy).unwrap_or(false)
-                            && crate::upstreams::channel_serves_model(u, mem, global_hide, transparent)
+                            && crate::upstreams::channel_serves_model(
+                                u,
+                                mem,
+                                global_hide,
+                                transparent,
+                            )
                     })
                 });
             if !routable {
@@ -1703,8 +1991,16 @@ pub fn model_square() -> Vec<Value> {
     // 近期状态：up_recent 存最近 20 次（0=失败，1=成功，2=重试后成功），
     // 取最健康的一条线路展示最近 10 次。链请求按链名记录，早期数据按
     // 成员名记录，两种都兼容。
-    let up_recent = db.get("up_recent").and_then(|r| r.as_object()).cloned().unwrap_or_default();
-    let ups_list = db.get("upstreams").and_then(|u| u.as_array()).cloned().unwrap_or_default();
+    let up_recent = db
+        .get("up_recent")
+        .and_then(|r| r.as_object())
+        .cloned()
+        .unwrap_or_default();
+    let ups_list = db
+        .get("upstreams")
+        .and_then(|u| u.as_array())
+        .cloned()
+        .unwrap_or_default();
     let chains = crate::upstreams::parse_model_chains(db.get("config").unwrap_or(&Value::Null));
     // 最近调用日志里按对外模型名汇总延迟/实测吞吐；日志关闭或裁剪时留空
     let mut lat: HashMap<String, (i64, i64)> = HashMap::new();
@@ -1790,7 +2086,8 @@ pub fn model_square() -> Vec<Value> {
                     }
                 }
             }
-            json!({
+            #[allow(unused_mut)]
+            let mut row = json!({
                 "model": m,
                 "pricing": pricing,
                 "free": pricing.iter().any(|p| !crate::billing::paid(&p["rule"])),
@@ -1809,7 +2106,8 @@ pub fn model_square() -> Vec<Value> {
                 "ctx": limits.get(&m.to_lowercase()).map(|x| x.ctx).unwrap_or(0),
                 "out": limits.get(&m.to_lowercase()).map(|x| x.out).unwrap_or(0),
                 "tps": limits.get(&m.to_lowercase()).map(|x| x.tps).unwrap_or(0),
-            })
+            });
+            row
         })
         .collect()
 }
@@ -1833,14 +2131,20 @@ mod tests {
         });
         split_legacy_user_logs(&mut db, (1, 1));
         assert!(db.get("user_logs").is_none());
-        assert_eq!(db["user_logs_paid"], json!([
-            {"user_id":"b","t":5,"cost":1},
-            {"user_id":"a","t":4,"cost":1}
-        ]));
-        assert_eq!(db["user_logs_free"], json!([
-            {"user_id":"a","t":5,"cost":0},
-            {"user_id":"b","t":3,"cost":0}
-        ]));
+        assert_eq!(
+            db["user_logs_paid"],
+            json!([
+                {"user_id":"b","t":5,"cost":1},
+                {"user_id":"a","t":4,"cost":1}
+            ])
+        );
+        assert_eq!(
+            db["user_logs_free"],
+            json!([
+                {"user_id":"a","t":5,"cost":0},
+                {"user_id":"b","t":3,"cost":0}
+            ])
+        );
         let before = db.clone();
         split_legacy_user_logs(&mut db, (1, 1));
         assert_eq!(db, before);
@@ -1863,14 +2167,21 @@ mod square_tests {
         let _g = crate::store::test_lock();
         let db = store().load();
         let saved_ups = db.get("upstreams").cloned();
-        let saved_chains = db.get("config").and_then(|c| c.get("model_chains")).cloned();
-        let saved_prices = db.get("config").and_then(|c| c.get("model_limits")).cloned();
+        let saved_chains = db
+            .get("config")
+            .and_then(|c| c.get("model_chains"))
+            .cloned();
+        let saved_prices = db
+            .get("config")
+            .and_then(|c| c.get("model_limits"))
+            .cloned();
         store().update(|d| {
             d["upstreams"] = serde_json::json!([
                 {"id":"u1","name":"T","base":"https://x.test/v1","enabled":true,
                  "models":["alpha"],"prices":{"alpha":0.5}}
             ]);
-            d["config"]["model_chains"] = serde_json::json!("combo = alpha, beta\nbroken = ghost1, ghost2");
+            d["config"]["model_chains"] =
+                serde_json::json!("combo = alpha, beta\nbroken = ghost1, ghost2");
             d["config"]["transparent_upstream"] = serde_json::json!(false);
         });
         let rows = model_square();
@@ -1884,8 +2195,16 @@ mod square_tests {
         assert!(find("ghost1").is_none());
         store().update(|d| {
             d["upstreams"] = saved_ups.unwrap_or(serde_json::json!([]));
-            if let Some(v) = saved_chains { d["config"]["model_chains"] = v; } else { d["config"].as_object_mut().unwrap().remove("model_chains"); }
-            if let Some(v) = saved_prices { d["config"]["model_limits"] = v; } else { d["config"].as_object_mut().unwrap().remove("model_limits"); }
+            if let Some(v) = saved_chains {
+                d["config"]["model_chains"] = v;
+            } else {
+                d["config"].as_object_mut().unwrap().remove("model_chains");
+            }
+            if let Some(v) = saved_prices {
+                d["config"]["model_limits"] = v;
+            } else {
+                d["config"].as_object_mut().unwrap().remove("model_limits");
+            }
         });
     }
 
@@ -1894,7 +2213,10 @@ mod square_tests {
         let _g = crate::store::test_lock();
         let db = store().load();
         let saved_ups = db.get("upstreams").cloned();
-        let saved_chains = db.get("config").and_then(|c| c.get("model_chains")).cloned();
+        let saved_chains = db
+            .get("config")
+            .and_then(|c| c.get("model_chains"))
+            .cloned();
         let saved_recent = db.get("up_recent").cloned();
         store().update(|d| {
             d["upstreams"] = serde_json::json!([
@@ -1910,18 +2232,65 @@ mod square_tests {
         let rows = model_square();
         let find = |n: &str| rows.iter().find(|x| x["model"] == n).cloned();
         let alpha = find("alpha").expect("alpha listed");
-        assert_eq!(alpha["recent"], serde_json::json!([1,0,2,1]));
+        assert_eq!(alpha["recent"], serde_json::json!([1, 0, 2, 1]));
         assert_eq!(alpha["health"], 75);
         let combo = find("combo").expect("combo listed");
-        assert_eq!(combo["recent"], serde_json::json!([2,1,1]), "链名自己的记录优先");
+        assert_eq!(
+            combo["recent"],
+            serde_json::json!([2, 1, 1]),
+            "链名自己的记录优先"
+        );
         assert_eq!(combo["health"], 100);
         let combo2 = find("combo2").expect("combo2 listed");
-        assert_eq!(combo2["recent"], serde_json::json!([1,0,2,1]), "无链名记录时回退成员");
+        assert_eq!(
+            combo2["recent"],
+            serde_json::json!([1, 0, 2, 1]),
+            "无链名记录时回退成员"
+        );
         store().update(|d| {
             d["upstreams"] = saved_ups.unwrap_or(serde_json::json!([]));
-            if let Some(v) = saved_chains { d["config"]["model_chains"] = v; } else { d["config"].as_object_mut().unwrap().remove("model_chains"); }
-            if let Some(v) = saved_recent { d["up_recent"] = v; } else { d.as_object_mut().unwrap().remove("up_recent"); }
+            if let Some(v) = saved_chains {
+                d["config"]["model_chains"] = v;
+            } else {
+                d["config"].as_object_mut().unwrap().remove("model_chains");
+            }
+            if let Some(v) = saved_recent {
+                d["up_recent"] = v;
+            } else {
+                d.as_object_mut().unwrap().remove("up_recent");
+            }
         });
+    }
+
+    #[test]
+    fn model_square_aggregates_global_metrics_across_users() {
+        let _g = crate::store::test_lock();
+        let saved = store().load();
+        store().update(|d| {
+            d["upstreams"] = serde_json::json!([
+                {"id":"u1","name":"T","base":"https://x.test/v1","enabled":true,"models":["global-model"]}
+            ]);
+            let mut recent = serde_json::Map::new();
+            recent.insert(format!("u1{}global-model", '\u{0}'), json!([1,0,1,1]));
+            d["up_recent"] = Value::Object(recent);
+            d["logs"] = json!([
+                ["t1","chat/completions","global-model","user-a@example.test",200,200,"","127.0.0.1",1,"global-model",1,100,0,20,"tok-a"],
+                ["t2","chat/completions","global-model","user-b@example.test",200,300,"","127.0.0.1",1,"global-model",1,100,0,40,"tok-b"],
+                ["t3","chat/completions","global-model","user-c@example.test",500,1000,"","127.0.0.1",1,"global-model",0,100,0,100,"tok-c"]
+            ]);
+        });
+        let rows = model_square();
+        let row = rows
+            .iter()
+            .find(|r| r["model"] == "global-model")
+            .expect("全站模型");
+        assert_eq!(row["latency_ms"], 250, "延迟应聚合全部用户的全局请求");
+        assert_eq!(
+            row["measured_tps"], 120,
+            "吞吐应聚合全部用户的输出 token 与耗时"
+        );
+        assert_eq!(row["health"], 75, "健康度应来自全站 up_recent");
+        store().update(|d| *d = saved);
     }
 }
 
@@ -1942,7 +2311,12 @@ mod account_regression_tests {
         let email = "regression+code@example.test";
         let code = email_code_create(email).unwrap();
         assert!(email_register(email, "short", &code).0.is_none());
-        assert!(registration_code_matches(&store().load(), email, &code, util::now_i()));
+        assert!(registration_code_matches(
+            &store().load(),
+            email,
+            &code,
+            util::now_i()
+        ));
         let row = email_register(email, "valid-password", &code).0.unwrap();
         assert_eq!(row["username"], email);
         assert!(store().load()["email_codes"].get(email).is_none());
@@ -1950,17 +2324,59 @@ mod account_regression_tests {
 
         let other = "guesses@example.test";
         let code = email_code_create(other).unwrap();
-        for _ in 0..5 { assert!(email_register(other, "valid-password", "not-a-code").0.is_none()); }
+        for _ in 0..5 {
+            assert!(email_register(other, "valid-password", "not-a-code")
+                .0
+                .is_none());
+        }
         assert!(email_register(other, "valid-password", &code).0.is_none());
 
         let named_email = "named@example.test";
         let named_code = email_code_create_with_username(named_email, "named01").unwrap();
-        let named = email_register_with_username("named01", named_email, "valid-password", &named_code).0.unwrap();
+        let named =
+            email_register_with_username("named01", named_email, "valid-password", &named_code)
+                .0
+                .unwrap();
         assert_eq!(named["username"], "named01");
         assert_eq!(named["email"], named_email);
-        assert_eq!(login_user("NAMED01").unwrap()["email"], named_email);
-        assert_eq!(login_user("NAMED@EXAMPLE.TEST").unwrap()["username"], "named01");
-        assert!(email_register_with_username("other01", named_email, "valid-password", "000000").0.is_none());
+        assert!(user_by_email("NAMED01").is_none());
+        assert_eq!(
+            user_by_email("NAMED@EXAMPLE.TEST").unwrap()["username"],
+            "named01"
+        );
+        assert!(
+            email_register_with_username("other01", named_email, "valid-password", "000000")
+                .0
+                .is_none()
+        );
+        store().update(|db| *db = saved);
+    }
+
+    #[test]
+    fn password_change_requires_a_fresh_email_code() {
+        let _guard = crate::store::test_lock();
+        let saved = store().load();
+        store().update(|db| {
+            db["users"] = json!([{"id":"code-user","username":"code-user","email":"code@example.test","enabled":true,"pw_epoch":0}]);
+            db["password_codes"] = json!({});
+            db["pw_resets"] = json!([]);
+        });
+        assert!(reset_with_code("code@example.test", "000000", "new-password").is_err());
+        let code = password_code_create("code@example.test").unwrap();
+        for _ in 0..4 {
+            assert!(reset_with_code("code@example.test", "999999", "new-password").is_err());
+        }
+        assert!(reset_with_code("code@example.test", &code, "new-password").is_ok());
+        assert!(
+            reset_with_code("code@example.test", &code, "third-password").is_err(),
+            "验证码只能使用一次"
+        );
+        let db = store().load();
+        assert_eq!(db["users"][0]["pw_epoch"], 1);
+        assert!(crate::store::verify_password(
+            "new-password",
+            db["users"][0]["password_hash"].as_str().unwrap()
+        ));
         store().update(|db| *db = saved);
     }
 
@@ -1977,17 +2393,33 @@ mod account_regression_tests {
         let old_resets = store().load()["pw_resets"].clone();
         let session = user_session_value("test-secret", "reset-user");
         let verified_snapshot = get_user_by_id("reset-user").unwrap();
-        let workers: Vec<_> = (0..2).map(|_| {
-            let token = token.clone();
-            std::thread::spawn(move || reset_with_token(&token, "new-password"))
-        }).collect();
-        assert_eq!(workers.into_iter().map(|w| w.join().unwrap()).filter(Result::is_ok).count(), 1);
+        let workers: Vec<_> = (0..2)
+            .map(|_| {
+                let token = token.clone();
+                std::thread::spawn(move || reset_with_token(&token, "new-password"))
+            })
+            .collect();
+        assert_eq!(
+            workers
+                .into_iter()
+                .map(|w| w.join().unwrap())
+                .filter(Result::is_ok)
+                .count(),
+            1
+        );
         assert!(reset_with_token(&old, "another-password").is_err());
         assert!(user_session_id("test-secret", &session).is_none());
-        assert!(user_session_id("test-secret", &user_session_from_row("test-secret", &verified_snapshot)).is_none());
+        assert!(user_session_id(
+            "test-secret",
+            &user_session_from_row("test-secret", &verified_snapshot)
+        )
+        .is_none());
         let db = store().load();
         assert_eq!(db["users"][0]["pw_epoch"], 1);
-        assert!(crate::store::verify_password("new-password", db["users"][0]["password_hash"].as_str().unwrap()));
+        assert!(crate::store::verify_password(
+            "new-password",
+            db["users"][0]["password_hash"].as_str().unwrap()
+        ));
         assert_eq!(db["pw_resets"], json!([]));
         store().update(|db| db["pw_resets"] = old_resets);
         assert!(reset_with_token(&old, "another-password").is_err());
@@ -2019,7 +2451,10 @@ mod account_regression_tests {
         let payload = format!("owner-a|0|{}", old);
         let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload.as_bytes());
         let sig = crate::store::hmac_hex(secret.as_bytes(), format!("user:{}", payload).as_bytes());
-        assert!(user_session_id(secret, &format!("{}.{}", b64, sig)).is_none(), "过期用户会话应被拒绝");
+        assert!(
+            user_session_id(secret, &format!("{}.{}", b64, sig)).is_none(),
+            "过期用户会话应被拒绝"
+        );
 
         let ua = get_user_by_id("owner-a").unwrap();
         let s1 = user_session_from_row(secret, &ua);
@@ -2027,8 +2462,14 @@ mod account_regression_tests {
         let sid1 = user_session_sid(secret, &s1).unwrap();
         assert!(user_session_id(secret, &s1).is_some());
         revoke_user_session("owner-a", &sid1);
-        assert!(user_session_id(secret, &s1).is_none(), "退出登录后旧用户会话必须失效");
-        assert!(user_session_id(secret, &s2).is_some(), "只吊销当前会话，其它设备不受影响");
+        assert!(
+            user_session_id(secret, &s1).is_none(),
+            "退出登录后旧用户会话必须失效"
+        );
+        assert!(
+            user_session_id(secret, &s2).is_some(),
+            "只吊销当前会话，其它设备不受影响"
+        );
         store().update(|db| *db = saved);
     }
 
@@ -2045,7 +2486,10 @@ mod account_regression_tests {
                  "model_map":{"alias":"raw","unlisted":"elsewhere"},"prices":{"public":1,"raw":1}}
             ]);
         });
-        let names: Vec<_> = model_square().into_iter().map(|r| r["model"].as_str().unwrap().to_owned()).collect();
+        let names: Vec<_> = model_square()
+            .into_iter()
+            .map(|r| r["model"].as_str().unwrap().to_owned())
+            .collect();
         assert!(names.contains(&"public".to_owned()));
         assert!(names.contains(&"alias".to_owned()));
         assert!(!names.contains(&"raw".to_owned()));
@@ -2066,7 +2510,10 @@ mod identity_tests {
         assert!(validate_username("short").is_err());
         assert!(validate_username("this-name-is-too-long").is_err());
         assert!(validate_username("bad.name").is_err());
-        assert_eq!(normalize_email(" Test@Example.COM ").unwrap(), "test@example.com");
+        assert_eq!(
+            normalize_email(" Test@Example.COM ").unwrap(),
+            "test@example.com"
+        );
         assert!(normalize_email("missing-at.example").is_err());
     }
 
@@ -2076,10 +2523,22 @@ mod identity_tests {
             json!({"username":"Alice01","email":"alice@example.com"}),
             json!({"username":"legacy@example.com"}),
         ];
-        assert_eq!(identity_conflict(&users, "alice01", "new@example.com"), Some("用户名已存在"));
-        assert_eq!(identity_conflict(&users, "newuser", "ALICE@EXAMPLE.COM"), Some("邮箱已存在"));
-        assert_eq!(identity_conflict(&users, "newuser", "legacy@example.com"), Some("邮箱已存在"));
-        assert_eq!(identity_conflict(&users, "newuser", "new@example.com"), None);
+        assert_eq!(
+            identity_conflict(&users, "alice01", "new@example.com"),
+            Some("用户名已存在")
+        );
+        assert_eq!(
+            identity_conflict(&users, "newuser", "ALICE@EXAMPLE.COM"),
+            Some("邮箱已存在")
+        );
+        assert_eq!(
+            identity_conflict(&users, "newuser", "legacy@example.com"),
+            Some("邮箱已存在")
+        );
+        assert_eq!(
+            identity_conflict(&users, "newuser", "new@example.com"),
+            None
+        );
         assert_eq!(email_of(&users[1]), "legacy@example.com");
     }
 }

@@ -97,8 +97,8 @@ def main():
                     check(admin.post('/api/prices',json={'channel_id':'missing','prices':{}}).status_code==404,'不存在渠道返回 404')
                     check(admin.post('/api/upstream-models/op',json={'channel_id':'billing-channel','upstream':'token-model','alias':'token-model','ctx':100000,'out':4096}).status_code==200,'模型标注保存成功')
                     check(any(row['price']==price for row in admin.get('/api/prices').json()['rows']),'模型标注不抹掉 token 定价')
-                    r=admin.post('/api/users',json={'username':'billing-user','password':password,'balance':10});check(r.status_code==200,'创建计费用户')
-                    r=user.post('/api/user/login',json={'username':'billing-user','password':password});check(r.status_code==200,'用户登录');user.headers['X-CSRF']=r.json()['csrf']
+                    r=admin.post('/api/users',json={'username':'billing-user','email':'billing-user@example.test','password':password,'balance':10});check(r.status_code==200,'创建计费用户')
+                    r=user.post('/api/user/login',json={'email':'billing-user@example.test','password':password});check(r.status_code==200,'用户登录');user.headers['X-CSRF']=r.json()['csrf']
                     key=user.post('/api/user/test-key').json()['key']; headers={'Authorization':'Bearer '+key,'X-NGW-Skip-Training':'1','X-01Code-Client':'01Code/0.2.1'}
                     user.post('/api/user/keys',json={'name':'free-only','kind':'free'})
                     check(user.post('/api/user/test-key').json()['key']==key,'WebClaw 不复用免费专用 Key')
@@ -175,9 +175,9 @@ def main():
                     check(any(r['channel_id']=='lifecycle-channel' and r['model']=='life-c' and r['free'] for r in rows),'新名以未定价出现')
                     before=len(Upstream.calls)
                     # Separate zero-balance user verifies preflight without relying on adjustment semantics.
-                    admin.post('/api/users',json={'username':'empty-user','password':password,'balance':0.000001})
+                    admin.post('/api/users',json={'username':'empty-user','email':'empty-user@example.test','password':password,'balance':0.000001})
                     with httpx.Client(base_url=base,trust_env=False,timeout=30) as empty:
-                        r=empty.post('/api/user/login',json={'username':'empty-user','password':password});empty.headers['X-CSRF']=r.json()['csrf']
+                        r=empty.post('/api/user/login',json={'email':'empty-user@example.test','password':password});empty.headers['X-CSRF']=r.json()['csrf']
                         empty_key=empty.post('/api/user/test-key').json()['key']
                         r=empty.post('/v1/chat/completions',headers={'Authorization':'Bearer '+empty_key},json={'model':'token-model','messages':[{'role':'user','content':'hi'}],'max_tokens':4096})
                         check(r.status_code==402 and len(Upstream.calls)==before,'余额为正但不足预占时，在请求上游前拒绝')

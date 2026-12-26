@@ -56,23 +56,36 @@ impl ClashConfig {
     }
 
     fn from_value(value: Value) -> Result<Self, ParseError> {
+        // 少数订阅直接返回 JSON 数组（只有 proxies）。
+        if let Some(values) = value.as_array() {
+            let nodes: Vec<_> = values
+                .iter()
+                .enumerate()
+                .filter_map(|(index, value)| ProxyNode::from_value(value, index).ok())
+                .collect();
+            return Ok(Self {
+                nodes: dedupe_nodes(nodes),
+                proxy_groups: Vec::new(),
+            });
+        }
         let root = value.as_object().ok_or(ParseError::InvalidDocument)?;
         let nodes = match root.get("proxies") {
-            None => Vec::new(),
+            None | Some(Value::Null) => Vec::new(),
             Some(value) => {
                 let values = value.as_array().ok_or(ParseError::InvalidField {
                     field: "proxies",
                     message: "expected an array",
                 })?;
+                // 单条坏数据不应让整份订阅失败（真实订阅里常见）。
                 values
                     .iter()
                     .enumerate()
-                    .map(|(index, value)| ProxyNode::from_value(value, index))
-                    .collect::<Result<Vec<_>, _>>()?
+                    .filter_map(|(index, value)| ProxyNode::from_value(value, index).ok())
+                    .collect()
             }
         };
         let proxy_groups = match root.get("proxy-groups") {
-            None => Vec::new(),
+            None | Some(Value::Null) => Vec::new(),
             Some(value) => {
                 let values = value.as_array().ok_or(ParseError::InvalidField {
                     field: "proxy-groups",
@@ -81,8 +94,8 @@ impl ClashConfig {
                 values
                     .iter()
                     .enumerate()
-                    .map(|(index, value)| ProxyGroup::from_value(value, index))
-                    .collect::<Result<Vec<_>, _>>()?
+                    .filter_map(|(index, value)| ProxyGroup::from_value(value, index).ok())
+                    .collect()
             }
         };
 
@@ -116,8 +129,12 @@ impl ClashConfig {
     }
 
     /// Find a node whose name or server identifies it as United States.
+    /// 优先返回内置拨号器可处理的节点（Shadowsocks 且无 plugin）。
     pub fn select_us(&self) -> Option<&ProxyNode> {
-        self.nodes.iter().find(|node| node.is_us())
+        self.nodes
+            .iter()
+            .find(|node| node.is_us() && node.is_dialable())
+            .or_else(|| self.nodes.iter().find(|node| node.is_us()))
     }
 
     /// Find the first node whose server ends with `suffix` (case-insensitive).
@@ -285,6 +302,9 @@ pub struct ProxyMetadata {
     pub cipher: Option<String>,
     pub flow: Option<String>,
     pub plugin: Option<String>,
+    /// 地区/国家字段（部分订阅用它标注节点归属）。
+    pub region: Option<String>,
+    pub country: Option<String>,
 }
 
 /// A proxy node. Credentials (passwords, UUIDs, tokens, and usernames) are
@@ -358,6 +378,8 @@ impl ProxyNode {
                     .trim()
                     .to_owned()
             }),
+            region: optional_string(object, "region")?,
+            country: optional_string(object, "country")?,
         };
         let password = optional_string(object, "password")?;
         let uuid = optional_string(object, "uuid")?;
@@ -409,7 +431,19 @@ impl ProxyNode {
         let port = self.port?;
         let method = self.method.as_deref()?;
         let password = self.password.as_deref()?;
-        Some(format!("ss://{}:{}@{}:{}", method, password, server, port))
+        // SIP002：userinfo 必须百分号编码，密码里的 / + = 不能直接拼进 URL。
+        let host = if server.contains(':') && !server.starts_with('[') {
+            format!("[{server}]")
+        } else {
+            server.to_string()
+        };
+        Some(format!(
+            "ss://{}:{}@{}:{}",
+            encode_userinfo(method),
+            encode_userinfo(password),
+            host,
+            port
+        ))
     }
 
     pub fn status(&self) -> SupportStatus {
@@ -425,7 +459,15 @@ impl ProxyNode {
     }
 
     pub fn is_us(&self) -> bool {
-        name_is_us(&self.name) || self.server.as_deref().is_some_and(server_is_us)
+        name_is_us(&self.name)
+            || self.metadata.region.as_deref().is_some_and(|v| name_is_us(v) || v.eq_ignore_ascii_case("us"))
+            || self.metadata.country.as_deref().is_some_and(|v| name_is_us(v) || v.eq_ignore_ascii_case("us"))
+            || self.server.as_deref().is_some_and(server_is_us)
+    }
+
+    /// 当前内置拨号器能处理的节点：仅 Shadowsocks 且不带 plugin。
+    pub fn is_dialable(&self) -> bool {
+        matches!(self.kind, ProxyType::Ss) && self.metadata.plugin.is_none()
     }
 }
 
@@ -666,6 +708,19 @@ fn redact_url(url: &str) -> String {
     }
 }
 
+fn encode_userinfo(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(byte as char);
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
 fn redact_server(server: &str) -> String {
     let server = server.trim();
     let Some((scheme, rest)) = server.split_once("://") else {
@@ -694,6 +749,15 @@ fn server_host(server: &str) -> String {
 }
 
 fn name_is_us(name: &str) -> bool {
+    // 订阅常用中文地区词与国旗 emoji 标记美国节点。
+    const US_WORDS: &[&str] = &[
+        "美国", "美國", "洛杉矶", "洛杉磯", "圣何塞", "聖荷西", "西雅图", "西雅圖",
+        "纽约", "紐約", "达拉斯", "達拉斯", "芝加哥", "迈阿密", "邁阿密", "硅谷", "矽谷",
+        "亚特兰大", "亞特蘭大",
+    ];
+    if name.contains("\u{1F1FA}\u{1F1F8}") || US_WORDS.iter().any(|word| name.contains(word)) {
+        return true;
+    }
     name.split(|character: char| !character.is_ascii_alphanumeric())
         .filter(|part| !part.is_empty())
         .any(|part| {
@@ -795,6 +859,19 @@ proxy-groups:
     }
 
     #[test]
+    fn chinese_and_flag_names_count_as_us() {
+        let config = ClashConfig::from_yaml(
+            "proxies:\n  - {name: \"🇺🇸 美国S01 | IEPL\", type: ss, server: a.example.net, port: 443, cipher: aes-256-gcm, password: p}\n  - {name: \"日本S01\", type: ss, server: b.example.net, port: 443, cipher: aes-256-gcm, password: p}\n  - {name: \"俄罗斯 RUS\", type: ss, server: c.example.net, port: 443, cipher: aes-256-gcm, password: p}\n",
+        )
+        .unwrap();
+        assert_eq!(config.select_us().unwrap().name(), "🇺🇸 美国S01 | IEPL");
+        let russia = config.nodes().iter().find(|n| n.name() == "俄罗斯 RUS").unwrap();
+        assert!(!russia.is_us());
+        let japan = config.nodes().iter().find(|n| n.name() == "日本S01").unwrap();
+        assert!(!japan.is_us());
+    }
+
+    #[test]
     fn server_suffix_detects_us_without_false_positive() {
         let config = ClashConfig::from_yaml("proxies:\n  - {name: Alpha, type: trojan, server: edge.example.us, port: 443}\n  - {name: Russia, type: trojan, server: rush.example.net, port: 443}\n").unwrap();
         assert_eq!(config.select_us().unwrap().name(), "Alpha");
@@ -833,6 +910,57 @@ proxy-groups:
             Some("https://example.test/check")
         );
         assert_eq!(config.nodes()[0].server(), Some("https://example.test"));
+    }
+
+    #[test]
+    fn full_clash_config_with_rules_and_dns_is_supported() {
+        let yaml = r#"
+allow-lan: false
+dns:
+  enable: true
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+external-controller: 127.0.0.1:9090
+mode: rule
+proxies:
+  - {name: "US V", type: vmess, server: 203.0.113.10, port: 40013, uuid: u, alterId: 0, cipher: auto, tls: true}
+  - {name: "US S01 | IEPL", type: ss, server: 203.0.113.10, port: 40014, cipher: aes-256-gcm, password: "ab/cd+ef=", udp: true}
+  - {name: "US Obfs", type: ss, server: 203.0.113.10, port: 40015, cipher: aes-256-gcm, password: p, plugin: obfs}
+  - {name: "Node A", type: ss, server: 203.0.113.11, port: 40016, cipher: aes-256-gcm, password: p, region: 美国}
+  - name: Broken
+proxy-groups:
+  - {name: Proxy, type: select, proxies: ["US V", "US S01 | IEPL"]}
+  - name: BrokenGroup
+rules:
+  - GEOIP,Private,DIRECT
+  - MATCH,Proxy
+"#;
+        let config = ClashConfig::from_yaml(yaml).unwrap();
+        // 坏条目被跳过，其余保留。
+        assert_eq!(config.nodes().len(), 4);
+        // 优先选择可拨号的美国节点（跳过 vmess 与带 plugin 的 ss）。
+        assert_eq!(config.select_us().unwrap().name(), "US S01 | IEPL");
+        // region 字段里的中文同样能识别。
+        assert_eq!(config.select_node("Node A").unwrap().is_us(), true);
+        let obfs = config.select_node("US Obfs").unwrap();
+        assert!(!obfs.is_dialable());
+        // 组信息也能读到。
+        assert_eq!(config.select_group("Proxy").unwrap().proxies().len(), 2);
+    }
+
+    #[test]
+    fn ss_url_encodes_special_passwords() {
+        let config = ClashConfig::from_yaml(
+            "proxies:
+  - {name: US, type: ss, server: 203.0.113.9, port: 40013, cipher: aes-256-gcm, password: \"ab/cd+ef=\"}
+",
+        )
+        .unwrap();
+        let url = config.nodes()[0].shadowsocks_url().unwrap();
+        assert!(url.contains("%2F") && url.contains("%2B") && url.contains("%3D"), "{url}");
+        let server = shadowsocks::config::ServerConfig::from_url(&url).unwrap();
+        assert_eq!(server.password(), "ab/cd+ef=");
+        assert_eq!(server.method().to_string(), "aes-256-gcm");
     }
 
     #[test]

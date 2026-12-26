@@ -207,9 +207,15 @@ pub fn parse_model_list(s: &Value) -> Vec<String> {
     for raw in literal_items(s) {
         let mut p = raw.trim().to_string();
         let chars: Vec<char> = p.chars().collect();
-        if chars.len() >= 2 && chars[0] == chars[chars.len() - 1] && (chars[0] == '"' || chars[0] == '\'')
+        if chars.len() >= 2
+            && chars[0] == chars[chars.len() - 1]
+            && (chars[0] == '"' || chars[0] == '\'')
         {
-            p = chars[1..chars.len() - 1].iter().collect::<String>().trim().to_string();
+            p = chars[1..chars.len() - 1]
+                .iter()
+                .collect::<String>()
+                .trim()
+                .to_string();
         }
         let n = p.chars().count();
         if !p.is_empty() && n <= 160 && !seen.contains(&p) {
@@ -230,7 +236,8 @@ pub fn upstream_snippet(res: &Value) -> String {
         if let Some(obj) = j.as_object() {
             let err = obj.get("error");
             let candidates = [
-                err.and_then(|e| e.as_object()).and_then(|e| e.get("message")),
+                err.and_then(|e| e.as_object())
+                    .and_then(|e| e.get("message")),
                 obj.get("message"),
                 obj.get("detail"),
                 obj.get("title"),
@@ -338,7 +345,9 @@ pub fn match_text(mode: &str, pattern: &str, text: &str, scan_max: usize) -> boo
             } else {
                 s
             };
-            regex_cache(&pat).map(|re| re.is_match(&subject)).unwrap_or(false)
+            regex_cache(&pat)
+                .map(|re| re.is_match(&subject))
+                .unwrap_or(false)
         }
         _ => false,
     }
@@ -433,7 +442,11 @@ pub fn py_str(v: &Value) -> String {
     match v {
         Value::Null => "None".to_string(),
         Value::Bool(b) => {
-            if *b { "True".to_string() } else { "False".to_string() }
+            if *b {
+                "True".to_string()
+            } else {
+                "False".to_string()
+            }
         }
         Value::String(s) => s.clone(),
         Value::Number(n) => n.to_string(),
@@ -454,5 +467,3 @@ pub fn char_prefix(s: &str, n: usize) -> &str {
 pub fn round6(f: f64) -> f64 {
     (f * 1_000_000.0).round() / 1_000_000.0
 }
-
-

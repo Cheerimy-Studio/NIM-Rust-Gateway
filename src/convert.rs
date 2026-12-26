@@ -60,10 +60,7 @@ fn image_part(c: &Value) -> Option<Value> {
         return None;
     }
     if t == "input_image" {
-        let url = util::str_or(
-            obj.get("image_url").filter(|x| !x.is_null()),
-            "",
-        );
+        let url = util::str_or(obj.get("image_url").filter(|x| !x.is_null()), "");
         let url = if url.is_empty() {
             util::str_or(obj.get("url"), "")
         } else {
@@ -109,11 +106,20 @@ fn content_with_images(blocks: &Value) -> Option<Vec<Value>> {
 }
 
 fn validate_portable_content(content: &Value, allowed: &[&str]) -> Result<(), String> {
-    if content.is_string() || content.is_null() { return Ok(()); }
+    if content.is_string() || content.is_null() {
+        return Ok(());
+    }
     for block in content.as_array().ok_or("content 必须为字符串或数组")? {
-        if block.is_string() { continue; }
-        let kind = block.get("type").and_then(Value::as_str).ok_or("内容块缺少 type")?;
-        if !allowed.contains(&kind) { return Err(format!("协议适配不支持内容类型 {}，不会静默丢弃", kind)); }
+        if block.is_string() {
+            continue;
+        }
+        let kind = block
+            .get("type")
+            .and_then(Value::as_str)
+            .ok_or("内容块缺少 type")?;
+        if !allowed.contains(&kind) {
+            return Err(format!("协议适配不支持内容类型 {}，不会静默丢弃", kind));
+        }
         if ["image", "input_image"].contains(&kind) && image_part(block).is_none() {
             return Err("图片必须提供可转换的 URL 或 base64；不支持原生 file_id 引用".into());
         }
@@ -123,8 +129,14 @@ fn validate_portable_content(content: &Value, allowed: &[&str]) -> Result<(), St
 
 /// 转发前清理会被严格上游拒绝的请求体。
 pub fn sanitize_request(body: &mut Value) {
-    let Some(obj) = body.as_object_mut() else { return };
-    if obj.get("tool_choice").map(|v| !v.is_null()).unwrap_or(false) {
+    let Some(obj) = body.as_object_mut() else {
+        return;
+    };
+    if obj
+        .get("tool_choice")
+        .map(|v| !v.is_null())
+        .unwrap_or(false)
+    {
         let tools_ok = obj
             .get("tools")
             .and_then(|t| t.as_array())
@@ -195,8 +207,12 @@ pub fn anthropic_usage(usage: Option<&Value>, estimated_input: i64) -> Value {
         "input_tokens": input.saturating_sub(cached).saturating_sub(written).max(0),
         "output_tokens": util::int_or(u.get("completion_tokens"), 0).max(0),
     });
-    if cached > 0 { out["cache_read_input_tokens"] = json!(cached); }
-    if written > 0 { out["cache_creation_input_tokens"] = json!(written); }
+    if cached > 0 {
+        out["cache_read_input_tokens"] = json!(cached);
+    }
+    if written > 0 {
+        out["cache_creation_input_tokens"] = json!(written);
+    }
     out
 }
 
@@ -230,7 +246,9 @@ pub fn responses_to_chat(req: &Value) -> Result<Value, String> {
         }
         Value::Array(items) => {
             for item in items {
-                let Some(obj) = item.as_object() else { continue };
+                let Some(obj) = item.as_object() else {
+                    continue;
+                };
                 // str(item.get("type") or "message")：缺失/None/空 → "message"
                 let typ = match obj.get("type").filter(|x| util::truthy(x)) {
                     Some(v) => util::str_or(Some(v), "message"),
@@ -245,17 +263,24 @@ pub fn responses_to_chat(req: &Value) -> Result<Value, String> {
                         role = "system".into();
                     }
                     let content = obj.get("content").cloned().unwrap_or(Value::Null);
-                    validate_portable_content(&content, &["input_text", "output_text", "text", "input_image", "image", "refusal"])?;
+                    validate_portable_content(
+                        &content,
+                        &[
+                            "input_text",
+                            "output_text",
+                            "text",
+                            "input_image",
+                            "image",
+                            "refusal",
+                        ],
+                    )?;
                     if let Some(multi) = content_with_images(&content) {
                         messages.push(json!({"role": role, "content": multi}));
                     } else {
                         messages.push(json!({"role": role, "content": flatten_content(&content)}));
                     }
                 } else if typ == "function_call" {
-                    let call_id = util::str_or(
-                        obj.get("call_id").filter(|x| !x.is_null()),
-                        "",
-                    );
+                    let call_id = util::str_or(obj.get("call_id").filter(|x| !x.is_null()), "");
                     let call_id = if call_id.is_empty() {
                         util::str_or(obj.get("id"), "")
                     } else {
@@ -333,7 +358,14 @@ pub fn responses_to_chat(req: &Value) -> Result<Value, String> {
         }
         chat_obj.insert("response_format".into(), chat_format);
     }
-    for k in ["temperature", "top_p", "stream", "parallel_tool_calls", "user", "seed"] {
+    for k in [
+        "temperature",
+        "top_p",
+        "stream",
+        "parallel_tool_calls",
+        "user",
+        "seed",
+    ] {
         if let Some(v) = req.get(k) {
             chat_obj.insert(k.to_string(), v.clone());
         }
@@ -378,7 +410,9 @@ pub fn responses_to_chat(req: &Value) -> Result<Value, String> {
                                 "parameters": obj.get("parameters").cloned().unwrap_or(json!({"type": "object", "properties": {}})),
                             },
                         });
-                        if let Some(strict) = obj.get("strict") { tool["function"]["strict"] = strict.clone(); }
+                        if let Some(strict) = obj.get("strict") {
+                            tool["function"]["strict"] = strict.clone();
+                        }
                         tools.push(tool);
                     }
                 }
@@ -450,9 +484,7 @@ pub fn chat_to_responses(chat: &Value, meta: &Value) -> Value {
         Some(c) if c.is_string() => c.as_str().unwrap().to_string(),
         _ => flatten_content(&msg.get("content").cloned().unwrap_or(Value::Null)),
     };
-    let has_tool_calls = msg
-        .get("tool_calls")
-        .is_some_and(util::truthy);
+    let has_tool_calls = msg.get("tool_calls").is_some_and(util::truthy);
     if !text.is_empty() || !has_tool_calls {
         output.push(json!({
             "id": rand_id_value("msg_"),
@@ -496,11 +528,7 @@ pub fn chat_to_responses(chat: &Value, meta: &Value) -> Value {
         format!("resp_{}", chat_id)
     };
     let created = util::int_or(chat.get("created").filter(|x| !x.is_null()), 0);
-    let created = if created == 0 {
-        util::now_i()
-    } else {
-        created
-    };
+    let created = if created == 0 { util::now_i() } else { created };
     // chat.get("model") or meta.get("model") or ""
     let model_v = [chat.get("model"), meta.get("model")]
         .into_iter()
@@ -573,10 +601,20 @@ pub fn anthropic_to_chat(req: &Value) -> Result<Value, String> {
                     }
                     let Some(bo) = b.as_object() else { continue };
                     let t = util::str_or(bo.get("type"), "");
-                    if !["text", "image", "thinking", "redacted_thinking", "tool_use", "tool_result"]
-                        .contains(&t.as_str())
+                    if ![
+                        "text",
+                        "image",
+                        "thinking",
+                        "redacted_thinking",
+                        "tool_use",
+                        "tool_result",
+                    ]
+                    .contains(&t.as_str())
                     {
-                        return Err(format!("协议适配不支持 Messages 内容块 {}；不会丢弃内容历史", t));
+                        return Err(format!(
+                            "协议适配不支持 Messages 内容块 {}；不会丢弃内容历史",
+                            t
+                        ));
                     }
                     if t == "thinking" {
                         // 带签名的思考历史：assistant 消息转成 chat 协议的
@@ -636,14 +674,11 @@ pub fn anthropic_to_chat(req: &Value) -> Result<Value, String> {
                                     );
                                     tr_text.push_str(&tv);
                                 } else if pt == "image" {
-                                    let img = image_part(piece)
-                                        .ok_or("无法转换此工具结果图片块")?;
+                                    let img =
+                                        image_part(piece).ok_or("无法转换此工具结果图片块")?;
                                     result_images.push(img);
                                 } else if !pt.is_empty() {
-                                    return Err(format!(
-                                        "协议适配不支持工具结果内容类型 {}",
-                                        pt
-                                    ));
+                                    return Err(format!("协议适配不支持工具结果内容类型 {}", pt));
                                 }
                             }
                         } else {
@@ -676,13 +711,11 @@ pub fn anthropic_to_chat(req: &Value) -> Result<Value, String> {
             // 这里必须先压 tool 再压文本，否则严格上游（OpenAI/vLLM）直接 400
             if !tool_results.is_empty() {
                 for tr in &tool_results {
-                    messages.push(
-                        json!({
-                            "role": "tool",
-                            "tool_call_id": tr.get("tool_call_id"),
-                            "content": tr.get("content"),
-                        }),
-                    );
+                    messages.push(json!({
+                        "role": "tool",
+                        "tool_call_id": tr.get("tool_call_id"),
+                        "content": tr.get("content"),
+                    }));
                 }
                 if !result_images.is_empty() {
                     // 工具结果里的图片：文本（若有）+ 图片组成 user 多模态消息
@@ -711,8 +744,11 @@ pub fn anthropic_to_chat(req: &Value) -> Result<Value, String> {
                     "reasoning_content": reasoning_parts.concat(),
                 }));
             }
-            if text_parts.is_empty() && multi.is_none() && tool_calls.is_empty()
-                && tool_results.is_empty() && reasoning_parts.is_empty()
+            if text_parts.is_empty()
+                && multi.is_none()
+                && tool_calls.is_empty()
+                && tool_results.is_empty()
+                && reasoning_parts.is_empty()
             {
                 messages.push(json!({"role": role, "content": ""}));
             }
@@ -723,7 +759,11 @@ pub fn anthropic_to_chat(req: &Value) -> Result<Value, String> {
     }
 
     let max_tokens = {
-        let v = req.get("max_tokens").filter(|x| !x.is_null()).cloned().unwrap_or(Value::from(4096));
+        let v = req
+            .get("max_tokens")
+            .filter(|x| !x.is_null())
+            .cloned()
+            .unwrap_or(Value::from(4096));
         match util::py_int(&v) {
             Some(i) => i.max(1),
             None => return Err("invalid max_tokens".into()),
@@ -831,7 +871,7 @@ pub fn chat_to_anthropic(chat: &Value) -> Value {
     if let Some(r) = &reasoning {
         if let Some(rs) = r.as_str() {
             if !rs.is_empty() {
-            // signature 是 ThinkingBlock 的必填字段：给空串即可
+                // signature 是 ThinkingBlock 的必填字段：给空串即可
                 content.push(json!({"type": "thinking", "thinking": rs, "signature": ""}));
             }
         }
@@ -884,6 +924,173 @@ pub fn chat_to_anthropic(chat: &Value) -> Value {
 
 // ---------------------------------------------------------------- 思考参数降级
 
+/// 模型思考强度通用模板：按模型族声明支持的档位、默认档位与协议风格。
+/// `style`：`effort` = reasoning_effort，`budget` = thinking.budget_tokens，
+/// `toggle` = enable_thinking，`none` = 不发送思考参数（`default = "off"`）。
+#[allow(dead_code)]
+pub struct ThinkingTemplate {
+    pub pattern: &'static str,
+    pub label: &'static str,
+    pub levels: &'static [&'static str],
+    pub default: &'static str,
+    pub style: &'static str,
+}
+
+/// 内置默认模板（渠道未单独配置 `thinking_defaults` 时作为兜底参考）。
+pub const THINKING_TEMPLATES: &[ThinkingTemplate] = &[
+    ThinkingTemplate {
+        pattern: "gpt-5",
+        label: "GPT-5",
+        levels: &["minimal", "low", "medium", "high"],
+        default: "medium",
+        style: "effort",
+    },
+    ThinkingTemplate {
+        pattern: "o4",
+        label: "OpenAI o4",
+        levels: &["low", "medium", "high"],
+        default: "medium",
+        style: "effort",
+    },
+    ThinkingTemplate {
+        pattern: "o3",
+        label: "OpenAI o3",
+        levels: &["low", "medium", "high"],
+        default: "medium",
+        style: "effort",
+    },
+    ThinkingTemplate {
+        pattern: "o1",
+        label: "OpenAI o1",
+        levels: &["low", "medium", "high"],
+        default: "high",
+        style: "effort",
+    },
+    ThinkingTemplate {
+        pattern: "claude",
+        label: "Claude",
+        levels: &["low", "medium", "high", "max"],
+        default: "high",
+        style: "budget",
+    },
+    ThinkingTemplate {
+        pattern: "gemini",
+        label: "Gemini",
+        levels: &["low", "medium", "high"],
+        default: "high",
+        style: "budget",
+    },
+    ThinkingTemplate {
+        pattern: "grok",
+        label: "Grok",
+        levels: &["low", "medium", "high"],
+        default: "medium",
+        style: "effort",
+    },
+    ThinkingTemplate {
+        pattern: "deepseek-reasoner",
+        label: "DeepSeek Reasoner",
+        levels: &["high"],
+        default: "off",
+        style: "none",
+    },
+    ThinkingTemplate {
+        pattern: "deepseek-r1",
+        label: "DeepSeek R1",
+        levels: &["high"],
+        default: "off",
+        style: "none",
+    },
+    ThinkingTemplate {
+        pattern: "deepseek",
+        label: "DeepSeek",
+        levels: &["low", "medium", "high"],
+        default: "medium",
+        style: "toggle",
+    },
+    ThinkingTemplate {
+        pattern: "qwq",
+        label: "QwQ",
+        levels: &["low", "medium", "high"],
+        default: "medium",
+        style: "toggle",
+    },
+    ThinkingTemplate {
+        pattern: "qwen",
+        label: "Qwen",
+        levels: &["low", "medium", "high"],
+        default: "medium",
+        style: "toggle",
+    },
+    ThinkingTemplate {
+        pattern: "glm",
+        label: "GLM",
+        levels: &["low", "medium", "high"],
+        default: "medium",
+        style: "toggle",
+    },
+    ThinkingTemplate {
+        pattern: "kimi",
+        label: "Kimi",
+        levels: &["low", "medium", "high"],
+        default: "medium",
+        style: "toggle",
+    },
+    ThinkingTemplate {
+        pattern: "minimax",
+        label: "MiniMax",
+        levels: &["low", "medium", "high"],
+        default: "medium",
+        style: "toggle",
+    },
+    ThinkingTemplate {
+        pattern: "hunyuan",
+        label: "混元",
+        levels: &["low", "medium", "high"],
+        default: "medium",
+        style: "toggle",
+    },
+    ThinkingTemplate {
+        pattern: "doubao",
+        label: "豆包",
+        levels: &["low", "medium", "high"],
+        default: "medium",
+        style: "toggle",
+    },
+    ThinkingTemplate {
+        pattern: "ernie",
+        label: "文心",
+        levels: &["low", "medium", "high"],
+        default: "medium",
+        style: "toggle",
+    },
+];
+
+/// 按模型名匹配内置模板（子串匹配，忽略大小写）。
+pub fn thinking_template(model: &str) -> Option<&'static ThinkingTemplate> {
+    let m = model.to_lowercase();
+    THINKING_TEMPLATES.iter().find(|t| m.contains(t.pattern))
+}
+
+/// 下发给客户端与后台参考的模板表 JSON。
+#[allow(dead_code)]
+pub fn thinking_templates_json() -> Value {
+    Value::Array(
+        THINKING_TEMPLATES
+            .iter()
+            .map(|t| {
+                json!({
+                    "pattern": t.pattern,
+                    "label": t.label,
+                    "levels": t.levels,
+                    "default": t.default,
+                    "style": t.style,
+                })
+            })
+            .collect(),
+    )
+}
+
 /// 解析模型默认思考强度配置：每行 model=effort。
 pub fn parse_thinking_defaults(raw: &str) -> HashMap<String, String> {
     let mut out = HashMap::new();
@@ -897,7 +1104,8 @@ pub fn parse_thinking_defaults(raw: &str) -> HashMap<String, String> {
         let v = v.trim().to_lowercase();
         // "off" = 剥离该模型的全部思考参数（上游不支持思考时的主动适配）
         // `*` = 匹配所有模型（渠道级兜底）
-        if !k.is_empty() && ["off", "minimal", "low", "medium", "high", "max"].contains(&v.as_str()) {
+        if !k.is_empty() && ["off", "minimal", "low", "medium", "high", "max"].contains(&v.as_str())
+        {
             out.insert(k, v);
         }
     }
@@ -912,9 +1120,15 @@ pub fn thinking_unsupported(body_text: &str, status: i64) -> bool {
     let has_think = ["thinking", "reasoning_effort", "reasoning"]
         .iter()
         .any(|k| low.contains(k));
-    let has_unsupported = ["unsupported", "not supported", "not support", "supported values", "invalid"]
-        .iter()
-        .any(|k| low.contains(k));
+    let has_unsupported = [
+        "unsupported",
+        "not supported",
+        "not support",
+        "supported values",
+        "invalid",
+    ]
+    .iter()
+    .any(|k| low.contains(k));
     has_think && has_unsupported
 }
 
@@ -937,23 +1151,37 @@ const THINKING_DROP_KEYS: &[&str] = &[
 const THINKING_KWARG_KEYS: &[&str] = &["thinking", "enable_thinking", "clear_thinking"];
 
 /// 匹配模型对应的默认思考强度：先精确匹配（后台下拉框选的就是完整模型名），
-/// 再 `*` 通配兜底。未命中返回 None。
+/// 再 `*` 通配兜底，最后回落到内置模型模板；都没有返回 None（原样放行）。
 fn match_thinking_effort(model: &str, defaults: &HashMap<String, String>) -> Option<String> {
     let m = model.to_lowercase();
-    defaults.get(&m).cloned().or_else(|| defaults.get("*").cloned())
+    defaults
+        .get(&m)
+        .cloned()
+        .or_else(|| defaults.get("*").cloned())
+        .or_else(|| thinking_template(model).map(|t| t.default.to_string()))
 }
 
 /// 剥离全部思考相关参数（含 chat_template_kwargs 内层）。返回是否做了改动。
 pub fn strip_thinking_params(body: &mut Value) -> bool {
-    let Some(obj) = body.as_object_mut() else { return false };
+    let Some(obj) = body.as_object_mut() else {
+        return false;
+    };
     let mut changed = false;
     for k in THINKING_DROP_KEYS {
         if obj.remove(*k).map(|v| !v.is_null()).unwrap_or(false) {
             changed = true;
         }
     }
-    if obj.get("chat_template_kwargs").map(|v| v.is_object()).unwrap_or(false) {
-        let ctk = obj.get_mut("chat_template_kwargs").unwrap().as_object_mut().unwrap();
+    if obj
+        .get("chat_template_kwargs")
+        .map(|v| v.is_object())
+        .unwrap_or(false)
+    {
+        let ctk = obj
+            .get_mut("chat_template_kwargs")
+            .unwrap()
+            .as_object_mut()
+            .unwrap();
         for k in THINKING_KWARG_KEYS {
             if ctk.remove(*k).map(|v| !v.is_null()).unwrap_or(false) {
                 changed = true;
@@ -968,7 +1196,9 @@ pub fn strip_thinking_params(body: &mut Value) -> bool {
 
 /// 请求体里是否带着思考参数（400 后判断「剥离重试是否有意义」）。
 pub fn has_thinking_params(body: &Value) -> bool {
-    let Some(obj) = body.as_object() else { return false };
+    let Some(obj) = body.as_object() else {
+        return false;
+    };
     if THINKING_DROP_KEYS
         .iter()
         .any(|k| obj.get(*k).map(|v| !v.is_null()).unwrap_or(false))
@@ -990,7 +1220,9 @@ fn set_thinking_effort(body: &mut Value, eff: &str) -> bool {
         // off = 该上游/模型不支持思考参数：全部剥离（含 chat_template_kwargs）
         return strip_thinking_params(body);
     }
-    let Some(obj) = body.as_object_mut() else { return false };
+    let Some(obj) = body.as_object_mut() else {
+        return false;
+    };
     let mut changed = false;
     for k in EFFORT_KEYS {
         if let Some(v) = obj.get_mut(*k) {
@@ -1017,7 +1249,11 @@ fn set_thinking_effort(body: &mut Value, eff: &str) -> bool {
 
 /// 主动应用渠道思考默认值：只有配置命中该模型（或 `*`）才动请求体；
 /// 未配置的模型原样放行（后台提示「未匹配的模型不做调整」）。
-pub fn apply_thinking_default(body: &mut Value, model: &str, defaults: &HashMap<String, String>) -> bool {
+pub fn apply_thinking_default(
+    body: &mut Value,
+    model: &str,
+    defaults: &HashMap<String, String>,
+) -> bool {
     match match_thinking_effort(model, defaults) {
         Some(eff) => set_thinking_effort(body, &eff),
         None => false,
@@ -1025,7 +1261,11 @@ pub fn apply_thinking_default(body: &mut Value, model: &str, defaults: &HashMap<
 }
 
 /// 思考参数报错后自动降级：未命中配置时剥离全部思考参数（400 自愈路径）。
-pub fn downgrade_thinking(body: &mut Value, model: &str, defaults: &HashMap<String, String>) -> bool {
+pub fn downgrade_thinking(
+    body: &mut Value,
+    model: &str,
+    defaults: &HashMap<String, String>,
+) -> bool {
     match match_thinking_effort(model, defaults) {
         Some(eff) => set_thinking_effort(body, &eff),
         None => strip_thinking_params(body),
@@ -1075,7 +1315,9 @@ const PARAM_BAGS: &[&str] = &["reasoning", "thinking", "chat_template_kwargs"];
 
 /// 把请求体里已知数值/布尔字段的字符串形式归一化为 JSON 原生类型。
 pub fn normalize_body_types(body: &mut Value) {
-    let Some(obj) = body.as_object_mut() else { return };
+    let Some(obj) = body.as_object_mut() else {
+        return;
+    };
     let keys: Vec<String> = obj.keys().cloned().collect();
     for k in keys {
         let v = obj.get(&k).cloned().unwrap_or(Value::Null);
@@ -1105,7 +1347,10 @@ pub fn normalize_body_types(body: &mut Value) {
                 }
             } else if is_float {
                 if let Ok(f) = s.parse::<f64>() {
-                    obj.insert(k, serde_json::from_str::<Value>(&format!("{}", f)).unwrap_or(Value::from(f)));
+                    obj.insert(
+                        k,
+                        serde_json::from_str::<Value>(&format!("{}", f)).unwrap_or(Value::from(f)),
+                    );
                 }
             }
         } else if PARAM_BAGS.contains(&k.as_str()) && v.is_object() {
@@ -1148,7 +1393,9 @@ const STRING_ONLY_FIELDS: &[&str] = &[
 
 /// 激进转换：顶层及参数袋中所有「看起来像数字/布尔」的字符串→原生类型。
 pub fn coerce_all_types(body: &mut Value) -> bool {
-    let Some(obj) = body.as_object_mut() else { return false };
+    let Some(obj) = body.as_object_mut() else {
+        return false;
+    };
     let mut changed = false;
     let keys: Vec<String> = obj.keys().cloned().collect();
     for k in keys {
@@ -1185,7 +1432,8 @@ pub fn coerce_all_types(body: &mut Value) -> bool {
                     if let Ok(f) = sv.parse::<f64>() {
                         obj.insert(
                             k,
-                            serde_json::from_str::<Value>(&format!("{}", f)).unwrap_or(Value::from(f)),
+                            serde_json::from_str::<Value>(&format!("{}", f))
+                                .unwrap_or(Value::from(f)),
                         );
                         changed = true;
                     }
@@ -1219,7 +1467,9 @@ pub fn is_unsupported_param_error(body_text: &str, status: i64) -> bool {
 
 /// 上游报不支持参数时，从请求体移除被点名的参数（含 thinking 相关）。
 pub fn strip_unsupported_params(body: &mut Value, body_text: &str) -> bool {
-    let Some(obj) = body.as_object_mut() else { return false };
+    let Some(obj) = body.as_object_mut() else {
+        return false;
+    };
     let mut changed = false;
     let mut names: Vec<String> = Vec::new();
     let re = regex::Regex::new(r"`([a-z_]+)`").unwrap();
@@ -1238,10 +1488,7 @@ pub fn strip_unsupported_params(body: &mut Value, body_text: &str) -> bool {
         if let Some(p) = v.pointer("/error/param").and_then(|x| x.as_str()) {
             const STRUCTURAL: [&str; 6] = ["messages", "input", "tools", "model", "stream", "n"];
             let top = p.split(['.', '[']).next().unwrap_or(p);
-            if !top.is_empty()
-                && !STRUCTURAL.contains(&top)
-                && !names.contains(&top.to_string())
-            {
+            if !top.is_empty() && !STRUCTURAL.contains(&top) && !names.contains(&top.to_string()) {
                 names.push(top.to_string());
             }
         }
@@ -1256,7 +1503,11 @@ pub fn strip_unsupported_params(body: &mut Value, body_text: &str) -> bool {
             changed = true;
         }
     }
-    if obj.get("chat_template_kwargs").map(|v| v.is_object()).unwrap_or(false) {
+    if obj
+        .get("chat_template_kwargs")
+        .map(|v| v.is_object())
+        .unwrap_or(false)
+    {
         let ctk = obj
             .get_mut("chat_template_kwargs")
             .unwrap()
@@ -1292,7 +1543,9 @@ pub fn is_duplicate_field_error(body_text: &str, status: i64) -> bool {
 
 /// 从多轮对话历史消息中移除思考内容字段。
 pub fn strip_reasoning_from_messages(body: &mut Value) -> bool {
-    let Some(obj) = body.as_object_mut() else { return false };
+    let Some(obj) = body.as_object_mut() else {
+        return false;
+    };
     let Some(msgs) = obj.get_mut("messages").and_then(|m| m.as_array_mut()) else {
         return false;
     };
@@ -1325,10 +1578,16 @@ fn compact_diff_lines(text: &str) -> String {
     let mut in_hunk = false;
     let mut ctx_run = 0usize;
     for line in text.split('\n') {
-        if line.starts_with("diff --git ") || line.starts_with("--- ") || line.starts_with("+++ ")
-            || line.starts_with("rename from") || line.starts_with("rename to")
-            || line.starts_with("Binary files") || line.starts_with("new file mode")
-            || line.starts_with("deleted file mode") || line.starts_with("old mode") || line.starts_with("new mode")
+        if line.starts_with("diff --git ")
+            || line.starts_with("--- ")
+            || line.starts_with("+++ ")
+            || line.starts_with("rename from")
+            || line.starts_with("rename to")
+            || line.starts_with("Binary files")
+            || line.starts_with("new file mode")
+            || line.starts_with("deleted file mode")
+            || line.starts_with("old mode")
+            || line.starts_with("new mode")
         {
             out.push(line.to_string());
             in_hunk = false;
@@ -1406,12 +1665,16 @@ fn head_tail_cap(text: &str, max_bytes: usize) -> String {
     // 按字符边界找安全切点
     let head_cut = {
         let mut i = head;
-        while i < b.len() && (b[i] & 0xC0) == 0x80 { i += 1; }
+        while i < b.len() && (b[i] & 0xC0) == 0x80 {
+            i += 1;
+        }
         i
     };
     let tail_start = {
         let mut i = b.len() - tail;
-        while i < b.len() && (b[i] & 0xC0) == 0x80 { i += 1; }
+        while i < b.len() && (b[i] & 0xC0) == 0x80 {
+            i += 1;
+        }
         i
     };
     format!(
@@ -1466,9 +1729,14 @@ pub fn compact_tool_outputs(body: &mut Value, threshold: usize, max_out: usize) 
 
 pub fn is_channel_exhausted(body_text: &str) -> bool {
     let s = body_text.to_lowercase();
-    ["no available channel", "no channel available", "无可用渠道", "channel_exhausted"]
-        .iter()
-        .any(|k| s.contains(k))
+    [
+        "no available channel",
+        "no channel available",
+        "无可用渠道",
+        "channel_exhausted",
+    ]
+    .iter()
+    .any(|k| s.contains(k))
 }
 
 #[cfg(test)]
@@ -1476,20 +1744,28 @@ mod compact_tests {
     use super::*;
     #[test]
     fn compact_tool_outputs_smoke() {
-        let mut diff = String::from("diff --git a/x.rs b/x.rs
+        let mut diff = String::from(
+            "diff --git a/x.rs b/x.rs
 index aaa..bbb 100644
-");
+",
+        );
         for i in 0..200 {
-            diff.push_str(&format!("--- a/x.rs
+            diff.push_str(&format!(
+                "--- a/x.rs
 +++ b/x.rs
 @@ -{},3 +{},3 @@
-", i, i));
-            diff.push_str(&format!(" ctx {} a
+",
+                i, i
+            ));
+            diff.push_str(&format!(
+                " ctx {} a
  ctx {} b
 -old {}
 +new {}
  ctx {} c
-", i, i, i, i, i));
+",
+                i, i, i, i, i
+            ));
         }
         let mut body = json!({"messages": [
             {"role": "user", "content": "hi"},
@@ -1497,7 +1773,12 @@ index aaa..bbb 100644
         ]});
         let saved = compact_tool_outputs(&mut body, 8192, 60000);
         let content = body["messages"][1]["content"].as_str().unwrap();
-        println!("saved={} content_len={} has_marker={}", saved, content.len(), content.contains("tool output compacted"));
+        println!(
+            "saved={} content_len={} has_marker={}",
+            saved,
+            content.len(),
+            content.contains("tool output compacted")
+        );
         assert!(saved > 0, "nothing saved, diff len={}", diff.len());
         assert!(content.contains("tool output compacted"));
     }
@@ -1517,10 +1798,10 @@ mod thinking_tests {
 
     #[test]
     fn proactive_default_leaves_unmatched_models_alone() {
-        // 渠道只配了 m3.1-flash=off：glm 的思考参数不得被顺手剥掉
+        // 渠道只配了 m3.1-flash=off：未知模型 acme-x1 的思考参数不得被顺手剥掉
         let d = defaults(&[("m3.1-flash", "off")]);
         let mut body = json!({"reasoning_effort": "high", "thinking": {"type": "enabled"}});
-        assert!(!apply_thinking_default(&mut body, "glm-5.3", &d));
+        assert!(!apply_thinking_default(&mut body, "acme-x1", &d));
         assert_eq!(body["reasoning_effort"], "high");
         assert!(body.get("thinking").is_some());
 
@@ -1528,6 +1809,35 @@ mod thinking_tests {
         assert!(apply_thinking_default(&mut body, "m3.1-flash", &d));
         assert!(body.get("enable_thinking").is_none());
         assert!(body.get("reasoning").is_none());
+    }
+
+    #[test]
+    fn builtin_templates_cover_known_model_families() {
+        let d = HashMap::new();
+        let mut body = json!({"reasoning_effort": "low"});
+        assert!(apply_thinking_default(&mut body, "gpt-5.1", &d));
+        assert_eq!(body["reasoning_effort"], "medium");
+
+        let mut body = json!({"reasoning_effort": "high", "thinking": {"type": "enabled"}});
+        assert!(apply_thinking_default(&mut body, "deepseek-reasoner", &d));
+        assert!(body.get("reasoning_effort").is_none());
+        assert!(body.get("thinking").is_none());
+
+        let mut body = json!({"reasoning_effort": "low"});
+        assert!(!apply_thinking_default(&mut body, "acme-x1", &d));
+        assert_eq!(body["reasoning_effort"], "low");
+
+        // 渠道显式配置优先于内置模板
+        let d = defaults(&[("gpt-5.1", "high")]);
+        let mut body = json!({"reasoning_effort": "low"});
+        assert!(apply_thinking_default(&mut body, "gpt-5.1", &d));
+        assert_eq!(body["reasoning_effort"], "high");
+
+        let list = thinking_templates_json();
+        let arr = list.as_array().unwrap();
+        assert!(arr.iter().any(|t| t["pattern"] == "gpt-5"));
+        assert!(arr.iter().any(|t| t["pattern"] == "claude"));
+        assert!(thinking_template("Claude-Sonnet-4.5").unwrap().style == "budget");
     }
 
     #[test]
@@ -1560,9 +1870,15 @@ mod thinking_tests {
     #[test]
     fn has_thinking_params_sees_nested_kwargs() {
         assert!(has_thinking_params(&json!({"enable_thinking": true})));
-        assert!(has_thinking_params(&json!({"reasoning": {"effort": "low"}})));
-        assert!(has_thinking_params(&json!({"chat_template_kwargs": {"thinking": true}})));
-        assert!(!has_thinking_params(&json!({"chat_template_kwargs": {"foo": true}})));
+        assert!(has_thinking_params(
+            &json!({"reasoning": {"effort": "low"}})
+        ));
+        assert!(has_thinking_params(
+            &json!({"chat_template_kwargs": {"thinking": true}})
+        ));
+        assert!(!has_thinking_params(
+            &json!({"chat_template_kwargs": {"foo": true}})
+        ));
         assert!(!has_thinking_params(&json!({"messages": []})));
     }
 }

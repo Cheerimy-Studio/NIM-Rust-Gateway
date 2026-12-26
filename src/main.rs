@@ -2,22 +2,20 @@
 //! 入口：路由、静态页、看门狗、定时落盘、自重启。
 
 mod admin;
-mod client01;
-mod device;
 mod billing;
-mod convert;
 mod bridge;
-mod user_api;
-mod pool;
+mod convert;
 mod mailer;
+mod pool;
 mod proxy;
-mod routing;
 mod queue;
+mod routing;
+mod sse;
 mod store;
 mod streams;
-mod sse;
-mod upstreams;
 mod update;
+mod upstreams;
+mod user_api;
 mod users;
 mod util;
 mod webhttp;
@@ -101,9 +99,17 @@ async fn h_bundled_asset(axum::extract::Path(name): axum::extract::Path<String>)
         return StatusCode::NOT_FOUND.into_response();
     };
     let mut response = bytes.into_response();
-    response.headers_mut().insert("content-type", axum::http::HeaderValue::from_static(mime));
-    response.headers_mut().insert("cache-control", axum::http::HeaderValue::from_static("no-cache, must-revalidate"));
-    response.headers_mut().insert("x-content-type-options", axum::http::HeaderValue::from_static("nosniff"));
+    response
+        .headers_mut()
+        .insert("content-type", axum::http::HeaderValue::from_static(mime));
+    response.headers_mut().insert(
+        "cache-control",
+        axum::http::HeaderValue::from_static("no-cache, must-revalidate"),
+    );
+    response.headers_mut().insert(
+        "x-content-type-options",
+        axum::http::HeaderValue::from_static("nosniff"),
+    );
     response
 }
 
@@ -112,7 +118,10 @@ async fn h_bundled_asset(axum::extract::Path(name): axum::extract::Path<String>)
 async fn h_options(headers: HeaderMap) -> Response {
     let mut h = cors_headers();
     // 预检对 Allow-Headers 做精确匹配：直接回显浏览器申请的头集合
-    if let Some(req_h) = headers.get("access-control-request-headers").and_then(|x| x.to_str().ok()) {
+    if let Some(req_h) = headers
+        .get("access-control-request-headers")
+        .and_then(|x| x.to_str().ok())
+    {
         if !req_h.is_empty() {
             h.retain(|(k, _)| k != "Access-Control-Allow-Headers");
             h.push(("Access-Control-Allow-Headers".into(), req_h.to_string()));
@@ -139,40 +148,76 @@ async fn h_v1_model_retrieve(path: axum::extract::Path<String>, headers: HeaderM
 }
 
 fn v1_404(method: &str, rest: &str) -> Response {
-    error_resp(404, &format!("Invalid URL ({} /v1/{})", method, rest), "invalid_request_error", None, false)
+    error_resp(
+        404,
+        &format!("Invalid URL ({} /v1/{})", method, rest),
+        "invalid_request_error",
+        None,
+        false,
+    )
 }
 
 async fn h_v1_get(req: Request) -> Response {
-    let rest = req.uri().path().trim_start_matches("/v1/").trim_end_matches('/').to_string();
+    let rest = req
+        .uri()
+        .path()
+        .trim_start_matches("/v1/")
+        .trim_end_matches('/')
+        .to_string();
     v1_404("GET", &rest)
 }
 
 async fn h_v1_post(req: Request) -> Response {
-    let rest = req.uri().path().trim_start_matches("/v1/").trim_end_matches('/').to_string();
+    let rest = req
+        .uri()
+        .path()
+        .trim_start_matches("/v1/")
+        .trim_end_matches('/')
+        .to_string();
     v1_404("POST", &rest)
 }
 
-async fn h_chat(ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Response {
+async fn h_chat(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     let ctx = proxy::Ctx::new(headers, Some(addr));
     proxy::proxy_chat(ctx, "chat/completions", "chat", body).await
 }
 
-async fn h_completions(ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Response {
+async fn h_completions(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     let ctx = proxy::Ctx::new(headers, Some(addr));
     proxy::proxy_chat(ctx, "completions", "cmpl", body).await
 }
 
-async fn h_embeddings(ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Response {
+async fn h_embeddings(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     let ctx = proxy::Ctx::new(headers, Some(addr));
     proxy::proxy_chat(ctx, "embeddings", "emb", body).await
 }
 
-async fn h_responses(ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Response {
+async fn h_responses(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     let ctx = proxy::Ctx::new(headers, Some(addr));
     proxy::proxy_convert(ctx, "responses", false, body).await
 }
 
-async fn h_messages(ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Response {
+async fn h_messages(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     let ctx = proxy::Ctx::new(headers, Some(addr));
     proxy::proxy_convert(ctx, "messages", true, body).await
 }
@@ -265,7 +310,9 @@ async fn h_root() -> Response {
 }
 
 async fn h_queue_page() -> Response {
-    let mut resp = web_assets::QUEUE_HTML.to_string().into_response();
+    let mut resp = web_assets::QUEUE_HTML
+        .replace("{{VERSION}}", VERSION)
+        .into_response();
     resp.headers_mut().insert(
         axum::http::header::CONTENT_TYPE,
         axum::http::HeaderValue::from_static("text/html; charset=utf-8"),
@@ -275,7 +322,11 @@ async fn h_queue_page() -> Response {
 }
 
 async fn h_presets() -> Response {
-    let presets = store().load().get("channel_presets").cloned().unwrap_or(json!({}));
+    let presets = store()
+        .load()
+        .get("channel_presets")
+        .cloned()
+        .unwrap_or(json!({}));
     json_resp(json!({"presets": presets}))
 }
 
@@ -302,13 +353,19 @@ async fn h_admin_js() -> Response {
 
 // ---------------------------------------------------------------- /api 处理器
 
-async fn h_login(ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Response {
+async fn h_login(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     // 限流按 socket 来源 IP：X-Forwarded-For 可被客户端伪造，用来做限流键等于没有限流
     admin::login(&headers, addr.ip().to_string(), body).await
 }
 
 async fn h_logout(headers: HeaderMap) -> Response {
-    if let Err(response) = admin::require(&headers, true) { return response; }
+    if let Err(response) = admin::require(&headers, true) {
+        return response;
+    }
     admin::logout(&headers).await
 }
 
@@ -381,7 +438,9 @@ fn parse_multipart(body: &[u8], boundary: &str) -> (String, String, Vec<u8>) {
             continue;
         }
         let seg = &body[seg_start..seg_end.min(body.len())];
-        let Some(hdr_end) = seg.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+        let Some(hdr_end) = seg.windows(4).position(|w| w == b"\r\n\r\n") else {
+            continue;
+        };
         let headers = String::from_utf8_lossy(&seg[..hdr_end]);
         let mut content = &seg[hdr_end + 4..];
         if content.ends_with(b"\r\n") {
@@ -456,22 +515,6 @@ async fn h_logs_clear(headers: HeaderMap) -> Response {
 
 async fn h_settings_get(headers: HeaderMap) -> Response {
     admin::settings_get(&headers).await
-}
-
-async fn h_client01_get(headers: HeaderMap) -> Response {
-    client01::admin_get(&headers).await
-}
-
-async fn h_client01_config(headers: HeaderMap, body: Bytes) -> Response {
-    client01::admin_config_save(&headers, body).await
-}
-
-async fn h_client01_ads_save(headers: HeaderMap, body: Bytes) -> Response {
-    client01::admin_ads_save(&headers, body).await
-}
-
-async fn h_client01_stats_reset(headers: HeaderMap) -> Response {
-    client01::admin_stats_reset(&headers).await
 }
 
 async fn h_routable_models(headers: HeaderMap) -> Response {
@@ -619,7 +662,9 @@ async fn h_routing_graph_validate(headers: HeaderMap, body: Bytes) -> Response {
 async fn h_user_page() -> Response {
     // 始终返回同一个 SPA 页面：登录/面板由 JS 根据 /api/user/me 的结果切换，
     // 不在服务端做跳转——彻底消除重定向循环
-    let mut resp = web_assets::USER_HTML.replace("{{VERSION}}", VERSION).into_response();
+    let mut resp = web_assets::USER_HTML
+        .replace("{{VERSION}}", VERSION)
+        .into_response();
     resp.headers_mut().insert(
         axum::http::header::CONTENT_TYPE,
         axum::http::HeaderValue::from_static("text/html; charset=utf-8"),
@@ -651,7 +696,11 @@ async fn h_user_js() -> Response {
     resp
 }
 
-async fn h_user_login(ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Response {
+async fn h_user_login(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     user_api::login(&headers, addr.ip().to_string(), body).await
 }
 
@@ -703,20 +752,39 @@ async fn h_user_logs(headers: HeaderMap, raw_query: axum::extract::RawQuery) -> 
     user_api::logs(&headers, raw_query.0).await
 }
 
-async fn h_user_register(ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Response {
+async fn h_user_register(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     user_api::register(addr.ip().to_string(), &headers, body).await
 }
 
-async fn h_user_register_code(ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Response {
+async fn h_user_register_code(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     user_api::register_send_code(addr.ip().to_string(), &headers, body).await
 }
 
-async fn h_user_forgot(ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, body: Bytes) -> Response {
+async fn h_user_forgot(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     user_api::forgot(addr.ip().to_string(), &headers, body).await
 }
 
 async fn h_user_reset_pw(body: Bytes) -> Response {
     user_api::reset_pw(body).await
+}
+
+async fn h_user_password_send_code(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    user_api::password_send_code(addr.ip().to_string(), &headers).await
 }
 
 async fn h_user_models(headers: HeaderMap) -> Response {
@@ -788,9 +856,17 @@ pub fn watchdog_dead(
     let conc = util::cfg_int(cfg, "acct_concurrency", 0);
     let mut bad = 0i64;
     for k in &enabled {
-        if util::int_or(k.get("banned_until"), 0) > now || util::int_or(k.get("cooldown_until"), 0) > now {
+        if util::int_or(k.get("banned_until"), 0) > now
+            || util::int_or(k.get("cooldown_until"), 0) > now
+        {
             bad += 1;
-        } else if conc > 0 && inflight.get(&util::str_or(k.get("id"), "")).copied().unwrap_or(0) >= conc {
+        } else if conc > 0
+            && inflight
+                .get(&util::str_or(k.get("id"), ""))
+                .copied()
+                .unwrap_or(0)
+                >= conc
+        {
             bad += 1;
         }
     }
@@ -808,7 +884,11 @@ pub fn watchdog_dead(
 }
 
 /// 近 10 条日志里的 PoolTimeout 是否值得「重启」处置（必须是连接泄漏特征才重启）。
-fn pool_timeout_verdict(recent_logs: &serde_json::Value, inflight: i64, cap: i64) -> (bool, String) {
+fn pool_timeout_verdict(
+    recent_logs: &serde_json::Value,
+    inflight: i64,
+    cap: i64,
+) -> (bool, String) {
     let mut n = 0;
     if let Some(a) = recent_logs.as_array() {
         for x in a.iter().take(10) {
@@ -829,7 +909,13 @@ fn pool_timeout_verdict(recent_logs: &serde_json::Value, inflight: i64, cap: i64
         true,
         format!(
             "近 10 条日志中 {} 条 PoolTimeout,而在途仅 {}(池上限 {})→ 疑似连接泄漏",
-            n, inflight, if cap > 0 { cap.to_string() } else { "未知".into() }
+            n,
+            inflight,
+            if cap > 0 {
+                cap.to_string()
+            } else {
+                "未知".into()
+            }
         ),
     )
 }
@@ -843,15 +929,30 @@ fn pool_capacity_warn(pool_timeout: i64, used: i64, cap: i64) {
     *w = now;
     eprintln!(
         "[pool] 池接近上限 {}/{}:近 10 条日志 PoolTimeout {} 次,建议 pool_max_connections ≥ {}",
-        used, cap, pool_timeout, cap.max(used) + 100
+        used,
+        cap,
+        pool_timeout,
+        cap.max(used) + 100
     );
 }
 
 fn prepare_restart(reason: &str, tag: &str) {
     store().flush();
     let row = json!([
-        util::now_i(), tag, "updater", "-", 200, 0,
-        util::str_cut(&format!("{};已重启网关(队列条目已清)", reason), 140), "-", 1, "", 0, 0, 0, 0,
+        util::now_i(),
+        tag,
+        "updater",
+        "-",
+        200,
+        0,
+        util::str_cut(&format!("{};已重启网关(队列条目已清)", reason), 140),
+        "-",
+        1,
+        "",
+        0,
+        0,
+        0,
+        0,
     ]);
     let log_on = store()
         .load()
@@ -869,7 +970,9 @@ fn prepare_restart(reason: &str, tag: &str) {
             o.insert("queue".into(), serde_json::Value::Array(vec![]));
             if log_on {
                 if let Some(o) = db.as_object_mut() {
-                    let logs = o.entry("logs").or_insert_with(|| serde_json::Value::Array(vec![]));
+                    let logs = o
+                        .entry("logs")
+                        .or_insert_with(|| serde_json::Value::Array(vec![]));
                     if let Some(a) = logs.as_array_mut() {
                         a.insert(0, row);
                         a.truncate(max_logs);
@@ -917,7 +1020,11 @@ pub fn self_restart(reason: &str) -> bool {
         // 重试几次再放弃（旧进程在此期间继续服务，不产生停机）
         let mut last = String::new();
         for _attempt in 0..3 {
-            match std::process::Command::new(&exe).args(&args).env("NGW_RESTART_CHILD", "1").spawn() {
+            match std::process::Command::new(&exe)
+                .args(&args)
+                .env("NGW_RESTART_CHILD", "1")
+                .spawn()
+            {
                 Ok(_) => std::process::exit(0),
                 Err(e) => {
                     last = e.to_string();
@@ -929,9 +1036,23 @@ pub fn self_restart(reason: &str) -> bool {
         eprintln!("[restart] 重启失败: {}", last);
         // 界面上已显示「更新完成」，这里必须留下可见痕迹，否则版本静默停留在旧版
         let row = json!([
-            util::now_i(), "watch", "updater", "-", 500, 0,
-            util::str_cut(&format!("[网关异常] 自助重启失败: {}，请手动重启", last), 140),
-            "-", 1, "", 0, 0, 0, 0,
+            util::now_i(),
+            "watch",
+            "updater",
+            "-",
+            500,
+            0,
+            util::str_cut(
+                &format!("[网关异常] 自助重启失败: {}，请手动重启", last),
+                140
+            ),
+            "-",
+            1,
+            "",
+            0,
+            0,
+            0,
+            0,
         ]);
         let max_logs = store()
             .load()
@@ -941,7 +1062,9 @@ pub fn self_restart(reason: &str) -> bool {
             .max(0) as usize;
         store().update(|db| {
             if let Some(o) = db.as_object_mut() {
-                let logs = o.entry("logs").or_insert_with(|| serde_json::Value::Array(vec![]));
+                let logs = o
+                    .entry("logs")
+                    .or_insert_with(|| serde_json::Value::Array(vec![]));
                 if let Some(a) = logs.as_array_mut() {
                     a.insert(0, row);
                     a.truncate(max_logs);
@@ -999,9 +1122,20 @@ async fn update_auto_loop() {
                 }
                 eprintln!("[update] 发现 {}，开始升级", tag);
                 let row = json!([
-                    util::now_i(), "watch", "updater", "-", 200, 0,
+                    util::now_i(),
+                    "watch",
+                    "updater",
+                    "-",
+                    200,
+                    0,
                     util::str_cut(&format!("自动检查更新:发现 {},开始自动升级", tag), 140),
-                    "-", 1, "", 0, 0, 0, 0,
+                    "-",
+                    1,
+                    "",
+                    0,
+                    0,
+                    0,
+                    0,
                 ]);
                 let log_on = store()
                     .load()
@@ -1017,7 +1151,9 @@ async fn update_auto_loop() {
                 store().update(|db| {
                     if log_on {
                         if let Some(o) = db.as_object_mut() {
-                            let logs = o.entry("logs").or_insert_with(|| serde_json::Value::Array(vec![]));
+                            let logs = o
+                                .entry("logs")
+                                .or_insert_with(|| serde_json::Value::Array(vec![]));
                             if let Some(a) = logs.as_array_mut() {
                                 a.insert(0, row);
                                 a.truncate(max_logs);
@@ -1051,8 +1187,12 @@ async fn signal_watch() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
-        let Ok(mut term) = signal(SignalKind::terminate()) else { return };
-        let Ok(mut int) = signal(SignalKind::interrupt()) else { return };
+        let Ok(mut term) = signal(SignalKind::terminate()) else {
+            return;
+        };
+        let Ok(mut int) = signal(SignalKind::interrupt()) else {
+            return;
+        };
         tokio::select! {
             _ = term.recv() => { eprintln!("[shutdown] 收到 SIGTERM，落盘退出"); }
             _ = int.recv() => { eprintln!("[shutdown] 收到 SIGINT，落盘退出"); }
@@ -1081,7 +1221,11 @@ async fn watchdog_loop() {
         tokio::time::sleep(std::time::Duration::from_secs(30)).await;
         let lag = t0.elapsed().as_secs_f64() - 30.0;
         let cfg = proxy::cfg_all();
-        if !cfg.get("watchdog_enabled").map(util::truthy).unwrap_or(true) {
+        if !cfg
+            .get("watchdog_enabled")
+            .map(util::truthy)
+            .unwrap_or(true)
+        {
             dead_streak = 0;
             continue;
         }
@@ -1109,7 +1253,11 @@ async fn watchdog_loop() {
         let used = pool::inflight_total();
         refresh_pool_cap();
         let cap = POOL_CAP.load(Ordering::SeqCst);
-        let (restart_pool, why_pool) = pool_timeout_verdict(db.get("logs").unwrap_or(&serde_json::Value::Null), used, cap);
+        let (restart_pool, why_pool) = pool_timeout_verdict(
+            db.get("logs").unwrap_or(&serde_json::Value::Null),
+            used,
+            cap,
+        );
         if restart_pool {
             hit = true;
             why = why_pool;
@@ -1165,8 +1313,12 @@ async fn periodic_restart_loop() {
 /// 设置项此前是死的（后台可改但从未生效）。
 fn apply_tz_from_config() {
     let f = store::data_dir().join("db").join("config.json");
-    let Ok(raw) = std::fs::read_to_string(&f) else { return };
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else { return };
+    let Ok(raw) = std::fs::read_to_string(&f) else {
+        return;
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return;
+    };
     let tz = v
         .pointer("/config/timezone")
         .and_then(|x| x.as_str())
@@ -1264,12 +1416,19 @@ async fn main() {
     store_ref.flush();
 }
 
-async fn bind_with_retry(addr: SocketAddr, max_secs: u64) -> std::io::Result<tokio::net::TcpListener> {
+async fn bind_with_retry(
+    addr: SocketAddr,
+    max_secs: u64,
+) -> std::io::Result<tokio::net::TcpListener> {
     // 普通启动也短暂重试：手动快速重启 / 旧进程被杀后，Windows 上 TIME_WAIT
     // 的同端口套接字会让首次 bind 失败（无 SO_REUSEADDR），等 2 秒即过。
     // 重启子进程等待更久（max_secs）；所有启动路径统一重试，避免首次 bind
     // 碰上短暂占用就直接退出
-    let wait = if std::env::var("NGW_RESTART_CHILD").is_ok() { max_secs } else { 5 };
+    let wait = if std::env::var("NGW_RESTART_CHILD").is_ok() {
+        max_secs
+    } else {
+        5
+    };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait);
     loop {
         let attempt = || -> std::io::Result<tokio::net::TcpListener> {
@@ -1318,7 +1477,10 @@ fn cli_reset_password(pw: &str) -> i32 {
                 serde_json::Value::from(store::hash_password(pw)),
             );
             // 与后台改密同口径：轮换会话密钥，改密前的一切登录态（可能已泄露）全部失效
-            cfg.insert("session_secret".into(), serde_json::Value::from(util::rand_hex(24)));
+            cfg.insert(
+                "session_secret".into(),
+                serde_json::Value::from(util::rand_hex(24)),
+            );
             cfg.remove("admin_revoked_sessions");
         }
     });
@@ -1333,20 +1495,10 @@ fn cli_reset_password(pw: &str) -> i32 {
 }
 
 fn build_router() -> Router {
-    Router::new()
+    let router = Router::new()
         // /v1 数据面
-        .route("/api/device/code", post(device::code))
-        .route("/api/device/token", post(device::token).delete(device::revoke))
-        .route("/api/device/authorize", post(device::decide))
-        .route("/user/device", get(device::page))
-        .route("/v1/me", get(device::me))
-        .route("/v1/devices", get(device::devices))
-        .route("/v1/usage", get(device::usage))
         .route("/v1/models", get(h_v1_models).options(h_options))
         .route("/v1/models/", get(h_v1_models).options(h_options))
-        .route("/v1/client/ads", get(client01::ads).options(h_options))
-        .route("/v1/client/ads/event", post(client01::ad_event).options(h_options))
-        .route("/api/client/attest", post(client01::attest).options(h_options))
         .route("/v1/chat/completions", post(h_chat).options(h_options))
         .route("/v1/chat/completions/", post(h_chat).options(h_options))
         .route("/v1/completions", post(h_completions).options(h_options))
@@ -1382,20 +1534,28 @@ fn build_router() -> Router {
         .route("/api/keys/batch", post(h_keys_batch))
         .route("/api/keys/clear-all", post(h_keys_clear_all))
         .route("/api/queue", get(h_queue_list).post(h_queue_clear))
-        .route("/api/upstreams", get(h_upstreams_list).post(h_upstreams_save))
+        .route(
+            "/api/upstreams",
+            get(h_upstreams_list).post(h_upstreams_save),
+        )
         .route("/api/upstreams/delete", post(h_upstreams_delete))
-        .route("/api/routing/weights", get(h_routing_weights_get).post(h_routing_weights_save))
+        .route(
+            "/api/routing/weights",
+            get(h_routing_weights_get).post(h_routing_weights_save),
+        )
         .route("/api/routing/scores", get(h_routing_scores))
-        .route("/api/routing/graph", get(h_routing_graph_get).post(h_routing_graph_save))
-        .route("/api/routing/graph/validate", post(h_routing_graph_validate))
+        .route(
+            "/api/routing/graph",
+            get(h_routing_graph_get).post(h_routing_graph_save),
+        )
+        .route(
+            "/api/routing/graph/validate",
+            post(h_routing_graph_validate),
+        )
         .route("/api/logs", get(h_logs))
         .route("/api/logs/clear", post(h_logs_clear))
         .route("/api/analytics", get(h_analytics))
         .route("/api/settings", get(h_settings_get).post(h_settings_save))
-        .route("/api/client01", get(h_client01_get))
-        .route("/api/client01/config", post(h_client01_config))
-        .route("/api/client01/ads", post(h_client01_ads_save))
-        .route("/api/client01/stats/reset", post(h_client01_stats_reset))
         .route("/api/routable-models", get(h_routable_models))
         .route("/api/upstream-models", get(h_upstream_models))
         .route("/api/upstream-models/op", post(h_upstream_model_op))
@@ -1412,7 +1572,10 @@ fn build_router() -> Router {
         .route("/api/rollback", post(h_rollback))
         .route("/api/intercept", get(h_intercept_get))
         .route("/api/intercept/rules", post(h_intercept_rules))
-        .route("/api/intercept/rules/delete", post(h_intercept_rules_delete))
+        .route(
+            "/api/intercept/rules/delete",
+            post(h_intercept_rules_delete),
+        )
         .route("/api/intercept/test", post(h_intercept_test))
         .route("/api/intercept/toggle", post(h_intercept_toggle))
         .route("/api/intercept/clear", post(h_intercept_clear))
@@ -1431,13 +1594,17 @@ fn build_router() -> Router {
         .route("/api/user/session", get(h_user_session))
         .route("/api/user/me", get(h_user_me))
         .route("/api/user/username", post(h_user_username_change))
+        .route(
+            "/api/user/password/send-code",
+            post(h_user_password_send_code),
+        )
         .route("/api/user/password", post(h_user_password_change))
-    .route("/api/user/sign", get(h_user_sign_status).post(h_user_sign))
-    .route("/api/user/wallet", get(h_user_wallet))
-    .route("/api/user/register", post(h_user_register))
-    .route("/api/user/register/send-code", post(h_user_register_code))
-    .route("/api/user/forgot", post(h_user_forgot))
-    .route("/api/user/reset", post(h_user_reset_pw))
+        .route("/api/user/sign", get(h_user_sign_status).post(h_user_sign))
+        .route("/api/user/wallet", get(h_user_wallet))
+        .route("/api/user/register", post(h_user_register))
+        .route("/api/user/register/send-code", post(h_user_register_code))
+        .route("/api/user/forgot", post(h_user_forgot))
+        .route("/api/user/reset", post(h_user_reset_pw))
         .route("/api/user/keys", get(h_user_keys).post(h_user_keys_add))
         .route("/api/user/keys/op", post(h_user_keys_op))
         .route("/api/user/logs", get(h_user_logs))
@@ -1446,11 +1613,11 @@ fn build_router() -> Router {
         .route("/api/users", get(h_users_list).post(h_users_add))
         .route("/api/users/op", post(h_users_op))
         .route("/api/user-logs", get(h_user_logs_admin))
-    .route("/api/user-funds", get(h_user_funds_admin))
+        .route("/api/user-funds", get(h_user_funds_admin))
         .route("/api/prices", get(h_prices_list).post(h_prices_save))
-        .route("/api/user/stats", get(h_user_stats))
-        // axum 默认把请求体限制在 2MB：不显式放宽，MAX_BODY=20MB 永远不会生效，
-        // 大 prompt 会在提取器阶段被 413 掉。层上限比 MAX_BODY 高 1MB：边界请求
-        // 进到处理器里返回友好的「请求体过大」，超过层上限才走 axum 的通用 413
-        .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY + 1024 * 1024))
+        .route("/api/user/stats", get(h_user_stats));
+    // axum 默认把请求体限制在 2MB：不显式放宽，MAX_BODY=20MB 永远不会生效，
+    // 大 prompt 会在提取器阶段被 413 掉。层上限比 MAX_BODY 高 1MB：边界请求
+    // 进到处理器里返回友好的「请求体过大」，超过层上限才走 axum 的通用 413
+    router.layer(axum::extract::DefaultBodyLimit::max(MAX_BODY + 1024 * 1024))
 }

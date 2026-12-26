@@ -26,7 +26,13 @@ pub fn cookie_get(headers: &HeaderMap, name: &str) -> Option<String> {
     out
 }
 
-fn set_cookie_header(name: &str, value: &str, http_only: bool, delete: bool, secure: bool) -> String {
+fn set_cookie_header(
+    name: &str,
+    value: &str,
+    http_only: bool,
+    delete: bool,
+    secure: bool,
+) -> String {
     let mut s = format!("{}={}; Path=/; SameSite=Lax", name, value);
     if http_only {
         s.push_str("; HttpOnly");
@@ -72,7 +78,9 @@ pub fn user_require(headers: &HeaderMap, is_post: bool) -> Result<String, Respon
         if !csrf_header_matches(headers, &expect) {
             return Err((
                 StatusCode::FORBIDDEN,
-                axum::Json(json!({"error": {"message": "CSRF 校验失败，请刷新页面", "type": "auth"}})),
+                axum::Json(
+                    json!({"error": {"message": "CSRF 校验失败，请刷新页面", "type": "auth"}}),
+                ),
             )
                 .into_response());
         }
@@ -82,37 +90,66 @@ pub fn user_require(headers: &HeaderMap, is_post: bool) -> Result<String, Respon
 
 pub async fn login(headers: &HeaderMap, ip: String, body: Bytes) -> Response {
     if !login_content_type_ok(headers) {
-        return (StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            axum::Json(json!({"error": {"message": "登录请求必须使用 application/json", "type": "auth"}}))).into_response();
+        return (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            axum::Json(
+                json!({"error": {"message": "登录请求必须使用 application/json", "type": "auth"}}),
+            ),
+        )
+            .into_response();
     }
     if !login_origin_ok(headers) {
-        return (StatusCode::FORBIDDEN,
-            axum::Json(json!({"error": {"message": "跨站登录被拒绝", "type": "auth"}}))).into_response();
+        return (
+            StatusCode::FORBIDDEN,
+            axum::Json(json!({"error": {"message": "跨站登录被拒绝", "type": "auth"}})),
+        )
+            .into_response();
     }
     let secure = headers
         .get("x-forwarded-proto")
         .and_then(|x| x.to_str().ok())
-        .map(|p| p.split(',').next().unwrap_or("").trim().eq_ignore_ascii_case("https"))
+        .map(|p| {
+            p.split(',')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .eq_ignore_ascii_case("https")
+        })
         .unwrap_or(false);
     let body_v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let cfg = store().load();
     let cfg = cfg.get("config").cloned().unwrap_or(json!({}));
-    let username = util::str_or(body_v.get("username"), "").trim().to_string();
+    let raw_email = util::str_or(body_v.get("email"), "");
+    let email = match users::normalize_email(&raw_email) {
+        Ok(email) => email,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({"error":{"message":"请输入正确的注册邮箱","type":"auth"}})),
+            )
+                .into_response();
+        }
+    };
     let password = util::str_or(body_v.get("password"), "");
-    let found = users::login_user(&username)
+    let found = users::user_by_email(&email)
         .filter(|u| u.get("enabled").map(util::truthy).unwrap_or(false));
-    let rate_key = format!("user:{ip}:{}", util::char_prefix(&username.to_lowercase(), 320));
+    let rate_key = format!("user:{ip}:{}", util::char_prefix(&email, 320));
     if !crate::admin::login_rate_ok(&rate_key) {
         return login_throttled();
     }
-    let stored = found.as_ref().map(|u| util::str_or(u.get("password_hash"), ""));
+    let stored = found
+        .as_ref()
+        .map(|u| util::str_or(u.get("password_hash"), ""));
     let ok_pass = match verify_login_password(password, stored).await {
         Ok(ok) => ok,
         Err(response) => return response,
     };
     if !ok_pass {
-        return (StatusCode::UNAUTHORIZED,
-            axum::Json(json!({"error":{"message":"账号或密码错误","type":"auth"}}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            axum::Json(json!({"error":{"message":"账号或密码错误","type":"auth"}})),
+        )
+            .into_response();
     }
     let u = found.unwrap();
     crate::admin::login_rate_clear(&rate_key);
@@ -124,11 +161,21 @@ pub async fn login(headers: &HeaderMap, ip: String, body: Bytes) -> Response {
         .into_response();
     resp.headers_mut().append(
         axum::http::header::SET_COOKIE,
-        axum::http::HeaderValue::from_str(&set_cookie_header("ngw_user", &session, true, false, secure)).unwrap(),
+        axum::http::HeaderValue::from_str(&set_cookie_header(
+            "ngw_user", &session, true, false, secure,
+        ))
+        .unwrap(),
     );
     resp.headers_mut().append(
         axum::http::header::SET_COOKIE,
-        axum::http::HeaderValue::from_str(&set_cookie_header("ngw_ucsrfs", &csrf, true, false, secure)).unwrap(),
+        axum::http::HeaderValue::from_str(&set_cookie_header(
+            "ngw_ucsrfs",
+            &csrf,
+            true,
+            false,
+            secure,
+        ))
+        .unwrap(),
     );
     resp
 }
@@ -151,16 +198,24 @@ pub async fn logout(headers: &HeaderMap) -> Response {
     let secure = headers
         .get("x-forwarded-proto")
         .and_then(|x| x.to_str().ok())
-        .map(|p| p.split(',').next().unwrap_or("").trim().eq_ignore_ascii_case("https"))
+        .map(|p| {
+            p.split(',')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .eq_ignore_ascii_case("https")
+        })
         .unwrap_or(false);
     let mut resp = axum::Json(json!({"ok": true})).into_response();
     resp.headers_mut().append(
         axum::http::header::SET_COOKIE,
-        axum::http::HeaderValue::from_str(&set_cookie_header("ngw_user", "", true, true, secure)).unwrap(),
+        axum::http::HeaderValue::from_str(&set_cookie_header("ngw_user", "", true, true, secure))
+            .unwrap(),
     );
     resp.headers_mut().append(
         axum::http::header::SET_COOKIE,
-        axum::http::HeaderValue::from_str(&set_cookie_header("ngw_ucsrfs", "", true, true, secure)).unwrap(),
+        axum::http::HeaderValue::from_str(&set_cookie_header("ngw_ucsrfs", "", true, true, secure))
+            .unwrap(),
     );
     resp
 }
@@ -183,14 +238,22 @@ fn me_row(u: &Value) -> Value {
 
 /// 签到状态：今日是否已签 + 当前设置（开关与金额区间，供前端渲染）。
 pub async fn sign_status(headers: &HeaderMap) -> Response {
-    let Ok(uid) = user_require(headers, false) else { return user_require_err() };
+    let Ok(uid) = user_require(headers, false) else {
+        return user_require_err();
+    };
     let cfg_v = crate::store::store().load();
     let cfg = cfg_v.get("config").cloned().unwrap_or(json!({}));
     let (enabled, min, max) = users::sign_config(&cfg);
     let day = util::local_day(util::now_i());
     let record = match users::sign_record(&cfg_v, &uid, &day) {
         Ok(record) => record,
-        Err(message) => return (StatusCode::SERVICE_UNAVAILABLE,axum::Json(json!({"error":{"message":message}}))).into_response(),
+        Err(message) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                axum::Json(json!({"error":{"message":message}})),
+            )
+                .into_response()
+        }
     };
     let signed_today = record.is_some();
     let today_amount = record.unwrap_or(0.0);
@@ -207,7 +270,9 @@ pub async fn sign_status(headers: &HeaderMap) -> Response {
 
 /// 用户签到（POST）：一天一次，金额随机入赠金。
 pub async fn sign(headers: &HeaderMap) -> Response {
-    let Ok(uid) = user_require(headers, true) else { return user_require_err() };
+    let Ok(uid) = user_require(headers, true) else {
+        return user_require_err();
+    };
     let (ok, msg, amount) = users::sign_today(&uid);
     if !ok {
         return (
@@ -220,7 +285,9 @@ pub async fn sign(headers: &HeaderMap) -> Response {
     let Some(u) = users::auth_user(&uid) else {
         return user_require_err();
     };
-    json_resp(json!({"ok": true, "message": msg, "amount": util::round6(amount), "wallet": users::wallet_row(&u)}))
+    json_resp(
+        json!({"ok": true, "message": msg, "amount": util::round6(amount), "wallet": users::wallet_row(&u)}),
+    )
 }
 
 /// 赠金/充值账本：当前与累计。
@@ -240,11 +307,23 @@ pub async fn register_send_code(ip: String, _headers: &HeaderMap, body: Bytes) -
     let body_v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let email = match users::normalize_email(&util::str_or(body_v.get("email"), "")) {
         Ok(v) => v,
-        Err(e) => return (StatusCode::BAD_REQUEST, axum::Json(json!({"error":{"message":e}}))).into_response(),
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({"error":{"message":e}})),
+            )
+                .into_response()
+        }
     };
     let username = match users::validate_username(&util::str_or(body_v.get("username"), "")) {
         Ok(v) => v,
-        Err(e) => return (StatusCode::BAD_REQUEST, axum::Json(json!({"error":{"message":e}}))).into_response(),
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({"error":{"message":e}})),
+            )
+                .into_response()
+        }
     };
     // 邮箱正则限制（后台配置）
     let cfg = store().load();
@@ -254,8 +333,13 @@ pub async fn register_send_code(ip: String, _headers: &HeaderMap, body: Bytes) -
         if let Ok(re) = regex::Regex::new(&re_pat) {
             if !re.is_match(&email) {
                 let msg = util::str_or(cfgc.get("reg_email_error_msg"), "")
-                    .trim().to_string();
-                let msg = if msg.is_empty() { "该邮箱不在允许注册的范围内".to_string() } else { msg };
+                    .trim()
+                    .to_string();
+                let msg = if msg.is_empty() {
+                    "该邮箱不在允许注册的范围内".to_string()
+                } else {
+                    msg
+                };
                 return (
                     StatusCode::BAD_REQUEST,
                     axum::Json(json!({"error": {"message": msg}})),
@@ -267,7 +351,11 @@ pub async fn register_send_code(ip: String, _headers: &HeaderMap, body: Bytes) -
     // 用户名与邮箱必须同时唯一；先阻止占用，再发送验证码。
     if let Some(arr) = store().load().get("users").and_then(|u| u.as_array()) {
         if let Some(message) = users::identity_conflict(arr, &username, &email) {
-            return (StatusCode::BAD_REQUEST, axum::Json(json!({"error":{"message":message}}))).into_response();
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({"error":{"message":message}})),
+            )
+                .into_response();
         }
     }
     let code = match crate::users::email_code_create_with_username(&email, &username) {
@@ -287,10 +375,10 @@ pub async fn register_send_code(ip: String, _headers: &HeaderMap, body: Bytes) -
 邮箱验证码：{}（10 分钟内有效）
 
 若非本人操作请忽略本邮件。",
-        username,
-        code
+        username, code
     );
-    if let Err(e) = crate::mailer::send_mail(&email, "言灵中转 · 注册验证码", &body_mail).await {
+    if let Err(e) = crate::mailer::send_mail(&email, "言灵中转 · 注册验证码", &body_mail).await
+    {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             axum::Json(json!({"error": {"message": e}})),
@@ -303,12 +391,18 @@ pub async fn register_send_code(ip: String, _headers: &HeaderMap, body: Bytes) -
 /// 邮箱注册。body: {email, password, code}
 pub async fn register(ip: String, headers: &HeaderMap, body: Bytes) -> Response {
     if !login_content_type_ok(headers) {
-        return (StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            axum::Json(json!({"error": {"message": "注册请求必须使用 application/json"}}))).into_response();
+        return (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            axum::Json(json!({"error": {"message": "注册请求必须使用 application/json"}})),
+        )
+            .into_response();
     }
     if !login_origin_ok(headers) {
-        return (StatusCode::FORBIDDEN,
-            axum::Json(json!({"error": {"message": "跨站注册被拒绝"}}))).into_response();
+        return (
+            StatusCode::FORBIDDEN,
+            axum::Json(json!({"error": {"message": "跨站注册被拒绝"}})),
+        )
+            .into_response();
     }
     // 简单速率限制：复用登录失败限流（同一 IP）
     if !crate::admin::login_rate_ok(&format!("register:{ip}")) {
@@ -323,7 +417,11 @@ pub async fn register(ip: String, headers: &HeaderMap, body: Bytes) -> Response 
     let username = util::str_or(body_v.get("username"), "");
     let password = util::str_or(body_v.get("password"), "");
     let code = util::str_or(body_v.get("code"), "");
-    let (row, err) = match password_work(move || users::email_register_with_username(&username, &email, &password, &code)).await {
+    let (row, err) = match password_work(move || {
+        users::email_register_with_username(&username, &email, &password, &code)
+    })
+    .await
+    {
         Ok(result) => result,
         Err(response) => return response,
     };
@@ -338,17 +436,33 @@ pub async fn register(ip: String, headers: &HeaderMap, body: Bytes) -> Response 
         let secure = headers
             .get("x-forwarded-proto")
             .and_then(|x| x.to_str().ok())
-            .map(|p| p.split(',').next().unwrap_or("").trim().eq_ignore_ascii_case("https"))
+            .map(|p| {
+                p.split(',')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .eq_ignore_ascii_case("https")
+            })
             .unwrap_or(false);
         let mut resp = axum::Json(json!({"ok": true, "csrf": csrf, "username": util::str_or(u.get("username"), ""), "email": users::email_of(&u)}))
             .into_response();
         resp.headers_mut().append(
             axum::http::header::SET_COOKIE,
-            axum::http::HeaderValue::from_str(&set_cookie_header("ngw_user", &session, true, false, secure)).unwrap(),
+            axum::http::HeaderValue::from_str(&set_cookie_header(
+                "ngw_user", &session, true, false, secure,
+            ))
+            .unwrap(),
         );
         resp.headers_mut().append(
             axum::http::header::SET_COOKIE,
-            axum::http::HeaderValue::from_str(&set_cookie_header("ngw_ucsrfs", &csrf, true, false, secure)).unwrap(),
+            axum::http::HeaderValue::from_str(&set_cookie_header(
+                "ngw_ucsrfs",
+                &csrf,
+                true,
+                false,
+                secure,
+            ))
+            .unwrap(),
         );
         return resp;
     }
@@ -384,7 +498,7 @@ pub async fn forgot(ip: String, _headers: &HeaderMap, body: Bytes) -> Response {
     };
     // 重置链接必须使用管理员配置的公开入口。绝不能从 Host / X-Forwarded-* 拼：
     // 攻击者可以用伪造 Host 触发「给受害者发一封指向自己域名的重置邮件」，拿到 token。
-    let Some(origin) = crate::device::origin() else {
+    let Some(origin) = crate::webhttp::public_origin() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             axum::Json(json!({"error": {"message": "管理员尚未配置公开访问地址（public_origin），无法生成重置链接"}})),
@@ -392,9 +506,12 @@ pub async fn forgot(ip: String, _headers: &HeaderMap, body: Bytes) -> Response {
             .into_response();
     };
     // 先核验邮箱是否已注册：未注册直接明确报错（本产品为内部网关，不做防枚举）
-    let registered = store().load().get("users").and_then(|u| u.as_array()).map(|a| {
-        a.iter().any(|u| users::email_of(u) == email.to_lowercase())
-    }).unwrap_or(false);
+    let registered = store()
+        .load()
+        .get("users")
+        .and_then(|u| u.as_array())
+        .map(|a| a.iter().any(|u| users::email_of(u) == email.to_lowercase()))
+        .unwrap_or(false);
     if !registered {
         return (
             StatusCode::BAD_REQUEST,
@@ -414,7 +531,9 @@ pub async fn forgot(ip: String, _headers: &HeaderMap, body: Bytes) -> Response {
 若非本人操作请忽略本邮件。",
                 link
             );
-            if let Err(e) = crate::mailer::send_mail(&email, "言灵中转 · 密码重置", &body_mail).await {
+            if let Err(e) =
+                crate::mailer::send_mail(&email, "言灵中转 · 密码重置", &body_mail).await
+            {
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     axum::Json(json!({"error": {"message": e}})),
@@ -446,49 +565,174 @@ pub async fn reset_pw(body: Bytes) -> Response {
     }
 }
 
-pub async fn password_change(headers: &HeaderMap, body: Bytes) -> Response {
-    let Ok(uid) = user_require(headers, true) else { return user_require_err() };
-    let Ok(body) = serde_json::from_slice::<Value>(&body) else {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error":{"message":"请求体格式错误"}}))).into_response();
+pub async fn password_send_code(ip: String, headers: &HeaderMap) -> Response {
+    let Ok(uid) = user_require(headers, true) else {
+        return user_require_err();
     };
-    let current = util::str_or(body.get("current_password"), "");
+    if !crate::admin::code_rate_ok(&ip) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            axum::Json(json!({"error":{"message":"发送过于频繁，每分钟仅可发送一次"}})),
+        )
+            .into_response();
+    }
+    let Some(user) = users::auth_user(&uid) else {
+        return user_require_err();
+    };
+    let email = users::email_of(&user);
+    if email.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error":{"message":"该账户未绑定邮箱，无法通过验证码修改密码"}})),
+        )
+            .into_response();
+    }
+    let code = match users::password_code_create(&email) {
+        Ok(code) => code,
+        Err(e) => {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                axum::Json(json!({"error":{"message":e},"retry_after":60})),
+            )
+                .into_response()
+        }
+    };
+    let body = format!("您正在修改言灵中转账户密码。\n\n邮箱验证码：{}（10 分钟内有效）\n\n若非本人操作请忽略本邮件。", code);
+    if let Err(e) = crate::mailer::send_mail(&email, "言灵中转 · 修改密码验证码", &body).await
+    {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            axum::Json(json!({"error":{"message":e}})),
+        )
+            .into_response();
+    }
+    json_resp(json!({"ok":true,"message":"验证码已发送到绑定邮箱","retry_after":60}))
+}
+
+pub async fn password_change(headers: &HeaderMap, body: Bytes) -> Response {
+    let Ok(uid) = user_require(headers, true) else {
+        return user_require_err();
+    };
+    let Ok(body) = serde_json::from_slice::<Value>(&body) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error":{"message":"请求体格式错误"}})),
+        )
+            .into_response();
+    };
+    let code = util::str_or(body.get("code"), "");
     let next = util::str_or(body.get("new_password"), "");
-    let result = match password_work(move || users::change_password(&uid, &current, &next)).await {
+    let confirm = util::str_or(body.get("confirm_password"), "");
+    if next.chars().count() < 6 {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error":{"message":"新密码至少 6 位"}})),
+        )
+            .into_response();
+    }
+    if next != confirm {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error":{"message":"两次输入的新密码不一致"}})),
+        )
+            .into_response();
+    }
+    let Some(user) = users::auth_user(&uid) else {
+        return user_require_err();
+    };
+    let email = users::email_of(&user);
+    if email.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error":{"message":"该账户未绑定邮箱，无法通过验证码修改密码"}})),
+        )
+            .into_response();
+    }
+    let result = match password_work(move || users::reset_with_code(&email, &code, &next)).await {
         Ok(result) => result,
         Err(response) => return response,
     };
     match result {
         Ok(()) => {
             let mut resp = json_resp(json!({"ok": true, "message": "密码已更新，请重新登录"}));
-            let secure = headers.get("x-forwarded-proto").and_then(|x| x.to_str().ok()).map(|p| p.split(',').next().unwrap_or("").trim().eq_ignore_ascii_case("https")).unwrap_or(false);
-            resp.headers_mut().append(axum::http::header::SET_COOKIE, axum::http::HeaderValue::from_str(&set_cookie_header("ngw_user", "", true, true, secure)).unwrap());
-            resp.headers_mut().append(axum::http::header::SET_COOKIE, axum::http::HeaderValue::from_str(&set_cookie_header("ngw_ucsrfs", "", true, true, secure)).unwrap());
+            let secure = headers
+                .get("x-forwarded-proto")
+                .and_then(|x| x.to_str().ok())
+                .map(|p| {
+                    p.split(',')
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .eq_ignore_ascii_case("https")
+                })
+                .unwrap_or(false);
+            resp.headers_mut().append(
+                axum::http::header::SET_COOKIE,
+                axum::http::HeaderValue::from_str(&set_cookie_header(
+                    "ngw_user", "", true, true, secure,
+                ))
+                .unwrap(),
+            );
+            resp.headers_mut().append(
+                axum::http::header::SET_COOKIE,
+                axum::http::HeaderValue::from_str(&set_cookie_header(
+                    "ngw_ucsrfs",
+                    "",
+                    true,
+                    true,
+                    secure,
+                ))
+                .unwrap(),
+            );
             resp
         }
-        Err(message) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error":{"message":message}}))).into_response(),
+        Err(message) => (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error":{"message":message}})),
+        )
+            .into_response(),
     }
 }
 
 pub async fn username_change(headers: &HeaderMap, body: Bytes) -> Response {
-    let Ok(uid) = user_require(headers, true) else { return user_require_err() };
+    let Ok(uid) = user_require(headers, true) else {
+        return user_require_err();
+    };
     let Ok(body) = serde_json::from_slice::<Value>(&body) else {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({"error":{"message":"请求体格式错误"}}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error":{"message":"请求体格式错误"}})),
+        )
+            .into_response();
     };
     let username = util::str_or(body.get("username"), "").trim().to_string();
     let current_password = util::str_or(body.get("current_password"), "");
-    let result = match password_work(move || users::change_username(&uid, &username, &current_password)).await {
-        Ok(result) => result,
-        Err(response) => return response,
-    };
+    let result =
+        match password_work(move || users::change_username(&uid, &username, &current_password))
+            .await
+        {
+            Ok(result) => result,
+            Err(response) => return response,
+        };
     match result {
-        Ok(username) => json_resp(json!({"ok": true, "username": username, "message": "用户名已更新"})),
-        Err(message) => (StatusCode::BAD_REQUEST, axum::Json(json!({"error":{"message":message}}))).into_response(),
+        Ok(username) => {
+            json_resp(json!({"ok": true, "username": username, "message": "用户名已更新"}))
+        }
+        Err(message) => (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error":{"message":message}})),
+        )
+            .into_response(),
     }
 }
 
 pub async fn wallet(headers: &HeaderMap) -> Response {
-    let Ok(uid) = user_require(headers, false) else { return user_require_err() };
-    let Some(u) = users::auth_user(&uid) else { return user_require_err() };
+    let Ok(uid) = user_require(headers, false) else {
+        return user_require_err();
+    };
+    let Some(u) = users::auth_user(&uid) else {
+        return user_require_err();
+    };
     json_resp(json!({"wallet": users::wallet_row(&u)}))
 }
 
@@ -511,12 +755,16 @@ pub async fn me(headers: &HeaderMap) -> Response {
 }
 
 pub async fn keys(headers: &HeaderMap) -> Response {
-    let Ok(uid) = user_require(headers, false) else { return user_require_err() };
+    let Ok(uid) = user_require(headers, false) else {
+        return user_require_err();
+    };
     json_resp(json!({"rows": users::list_keys(&uid)}))
 }
 
 pub async fn keys_add(headers: &HeaderMap, body: Bytes) -> Response {
-    let Ok(uid) = user_require(headers, true) else { return user_require_err() };
+    let Ok(uid) = user_require(headers, true) else {
+        return user_require_err();
+    };
     let Ok(body) = serde_json::from_slice::<Value>(&body) else {
         return (
             StatusCode::BAD_REQUEST,
@@ -538,7 +786,9 @@ pub async fn keys_add(headers: &HeaderMap, body: Bytes) -> Response {
 }
 
 pub async fn keys_op(headers: &HeaderMap, body: Bytes) -> Response {
-    let Ok(uid) = user_require(headers, true) else { return user_require_err() };
+    let Ok(uid) = user_require(headers, true) else {
+        return user_require_err();
+    };
     let Ok(body) = serde_json::from_slice::<Value>(&body) else {
         return (
             StatusCode::BAD_REQUEST,
@@ -560,7 +810,9 @@ pub async fn keys_op(headers: &HeaderMap, body: Bytes) -> Response {
 }
 
 pub async fn logs(headers: &HeaderMap, raw_query: Option<String>) -> Response {
-    let Ok(uid) = user_require(headers, false) else { return user_require_err() };
+    let Ok(uid) = user_require(headers, false) else {
+        return user_require_err();
+    };
     let mut kind = String::from("all");
     let mut page: i64 = 1;
     let mut per: usize = 50;
@@ -638,7 +890,9 @@ pub async fn refresh_login(headers: &HeaderMap) -> Response {
 
 /// 用户面板概览统计：总调用次数、总消费、Key 数、最近 5 条日志。
 pub async fn stats(headers: &HeaderMap) -> Response {
-    let Ok(uid) = user_require(headers, false) else { return user_require_err() };
+    let Ok(uid) = user_require(headers, false) else {
+        return user_require_err();
+    };
     let db = store().load();
     // 累计口径读用户行上的持久计数器（bill 时累加）：日志有保留上限会被裁剪，
     // 对日志求和只会越用越少，不是真累计
@@ -651,24 +905,42 @@ pub async fn stats(headers: &HeaderMap) -> Response {
     };
     let total_calls = util::int_or(u.get("paid_calls"), 0) + util::int_or(u.get("free_calls"), 0);
     let total_cost = util::f64_or(u.get("total_cost"), 0.0);
-    let key_count = db.get("user_tokens").and_then(|t| t.as_array())
-        .map(|a| a.iter().filter(|t| util::str_or(t.get("user_id"), "") == uid
-            && t.get("enabled").map(util::truthy).unwrap_or(false)).count())
+    let key_count = db
+        .get("user_tokens")
+        .and_then(|t| t.as_array())
+        .map(|a| {
+            a.iter()
+                .filter(|t| {
+                    util::str_or(t.get("user_id"), "") == uid
+                        && t.get("enabled").map(util::truthy).unwrap_or(false)
+                })
+                .count()
+        })
         .unwrap_or(0);
     // 最近调用仍来自日志（只展示，不承担累计口径）
     let mut my_logs: Vec<Value> = Vec::new();
     for key in ["user_logs_paid", "user_logs_free"] {
         if let Some(a) = db.get(key).and_then(|l| l.as_array()) {
-            my_logs.extend(a.iter().filter(|r| util::str_or(r.get("user_id"), "") == uid).cloned());
+            my_logs.extend(
+                a.iter()
+                    .filter(|r| util::str_or(r.get("user_id"), "") == uid)
+                    .cloned(),
+            );
         }
     }
     my_logs.sort_by_key(|r| std::cmp::Reverse(util::int_or(r.get("t"), 0)));
-    let recent: Vec<Value> = my_logs.iter().take(5).map(|r| json!({
-        "t": util::int_or(r.get("t"), 0),
-        "model": util::str_or(r.get("model"), ""),
-        "st": util::int_or(r.get("st"), 0),
-        "cost": util::f64_or(r.get("cost"), 0.0),
-    })).collect();
+    let recent: Vec<Value> = my_logs
+        .iter()
+        .take(5)
+        .map(|r| {
+            json!({
+                "t": util::int_or(r.get("t"), 0),
+                "model": util::str_or(r.get("model"), ""),
+                "st": util::int_or(r.get("st"), 0),
+                "cost": util::f64_or(r.get("cost"), 0.0),
+            })
+        })
+        .collect();
     json_resp(json!({
         "total_calls": total_calls,
         "free_calls": util::int_or(u.get("free_calls"), 0),

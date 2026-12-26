@@ -26,9 +26,20 @@ pub fn smtp_config() -> Result<SmtpConfig, String> {
     let user = util::str_or(c.get("smtp_user"), "").trim().to_string();
     let pass = util::str_or(c.get("smtp_pass"), "");
     let from_field = util::str_or(c.get("smtp_from"), "").trim().to_string();
-    let from = if from_field.is_empty() { user.clone() } else { from_field };
+    let from = if from_field.is_empty() {
+        user.clone()
+    } else {
+        from_field
+    };
     let tls = util::truthy(c.get("smtp_tls").unwrap_or(&Value::Bool(true)));
-    Ok(SmtpConfig { host, port, user, pass, from, tls })
+    Ok(SmtpConfig {
+        host,
+        port,
+        user,
+        pass,
+        from,
+        tls,
+    })
 }
 
 /// 发送一封文本邮件。to_addr 收件人；subject 主题；body 纯文本正文。
@@ -72,5 +83,3 @@ pub async fn send_mail(to_addr: &str, subject: &str, body: &str) -> Result<(), S
         .map(|_| ())
         .map_err(|e| format!("邮件发送失败: {e}"))
 }
-
-

@@ -36,7 +36,19 @@ impl Drop for SsProxyHandle {
 }
 
 pub async fn start_shadowsocks_http_proxy(ss_url: &str) -> Result<SsProxyHandle, String> {
-    let server = ServerConfig::from_url(ss_url)
+    // 节点域名可能被本机 TUN/fake-IP 接管；用 DoH 拿真实 IP 再拨号。
+    let mut effective = ss_url.to_string();
+    if let Some(host) = ss_host(ss_url) {
+        if host.parse::<std::net::IpAddr>().is_err() {
+            if let Some(ip) = resolve_via_doh(host).await {
+                if let Some(rewritten) = rewrite_ss_url(ss_url, ip) {
+                    effective = rewritten;
+                    eprintln!("内置代理：节点域名已通过 DoH 解析为 {ip}");
+                }
+            }
+        }
+    }
+    let server = ServerConfig::from_url(&effective)
         .map_err(|_| "Shadowsocks 节点参数无效".to_string())?;
     let context = Context::new_shared(ServerType::Local);
     let listener = TcpListener::bind(("127.0.0.1", 0))
@@ -53,7 +65,9 @@ pub async fn start_shadowsocks_http_proxy(ss_url: &str) -> Result<SsProxyHandle,
                     let server = server.clone();
                     let context = context.clone();
                     tokio::spawn(async move {
-                        let _ = handle_connect(stream, context, &server).await;
+                        if let Err(err) = handle_connect(stream, context, &server).await {
+                            eprintln!("内置代理连接失败: {err}");
+                        }
                     });
                 }
             }
@@ -111,6 +125,99 @@ async fn handle_connect(
     Ok(())
 }
 
+/// ss://method:password@host:port 中的 host（不含端口）。
+fn ss_host(ss_url: &str) -> Option<&str> {
+    let rest = ss_url.strip_prefix("ss://")?;
+    let (_, hostport) = rest.rsplit_once('@')?;
+    if let Some(v6) = hostport.strip_prefix('[') {
+        return v6.split(']').next();
+    }
+    hostport.rsplit_once(':').map(|(host, _)| host)
+}
+
+/// 把 ss URL 里的域名替换成已解析的 IP，保留认证信息与端口。
+fn rewrite_ss_url(ss_url: &str, ip: std::net::IpAddr) -> Option<String> {
+    let rest = ss_url.strip_prefix("ss://")?;
+    let (userinfo, hostport) = rest.rsplit_once('@')?;
+    let port = if let Some(v6) = hostport.strip_prefix('[') {
+        v6.split("]:").nth(1)?
+    } else {
+        hostport.rsplit_once(':')?.1
+    };
+    port.parse::<u16>().ok()?;
+    let host = match ip {
+        std::net::IpAddr::V6(v6) => format!("[{v6}]"),
+        std::net::IpAddr::V4(v4) => v4.to_string(),
+    };
+    Some(format!("ss://{userinfo}@{host}:{port}"))
+}
+
+/// 依次尝试多个 DoH；拒绝回环/内网/保留地址（有些解析器会返回假 IP）。
+/// 全部失败返回 None，调用方保留原域名交给系统/TUN 解析。
+async fn resolve_via_doh(host: &str) -> Option<std::net::IpAddr> {
+    let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(6))
+        .timeout(std::time::Duration::from_secs(8))
+        .build()
+        .ok()?;
+    let urls = [
+        format!("https://dns.alidns.com/resolve?name={host}&type=1"),
+        format!("https://doh.pub/dns-query?name={host}&type=A"),
+        format!("https://1.1.1.1/dns-query?name={host}&type=A"),
+        format!("https://8.8.8.8/resolve?name={host}&type=A"),
+    ];
+    for url in urls {
+        if let Some(ip) = query_doh(&client, &url).await {
+            if is_public_ip(ip) {
+                return Some(ip);
+            }
+        }
+    }
+    None
+}
+
+async fn query_doh(client: &reqwest::Client, url: &str) -> Option<std::net::IpAddr> {
+    let response = client
+        .get(url)
+        .header("accept", "application/dns-json")
+        .send()
+        .await
+        .ok()?;
+    let value: serde_json::Value = response.json().await.ok()?;
+    value.get("Answer")?.as_array()?.iter().find_map(|answer| {
+        if answer.get("type")?.as_u64()? != 1 {
+            return None;
+        }
+        answer.get("data")?.as_str()?.parse().ok()
+    })
+}
+
+fn is_public_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let o = v4.octets();
+            !(v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                // 198.18.0.0/15 基准测试段（常见 fake-ip）
+                || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
+                // 100.64.0.0/10 运营商 NAT
+                || (o[0] == 100 && (64..=127).contains(&o[1])))
+        }
+        std::net::IpAddr::V6(v6) => {
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || v6.is_unique_local()
+                || v6.is_unicast_link_local())
+        }
+    }
+}
+
 fn parse_target(target: &str) -> Result<(String, u16), String> {
     if let Some(rest) = target.strip_prefix('[') {
         let Some(end) = rest.find(']') else { return Err("CONNECT IPv6 目标无效".into()) };
@@ -135,6 +242,44 @@ fn parse_target(target: &str) -> Result<(String, u16), String> {
 #[cfg(test)]
 mod tests {
     use super::parse_target;
+
+    #[test]
+    fn rejects_fake_and_private_dns_answers() {
+        let private = [
+            "127.127.127.5",
+            "10.1.2.3",
+            "192.168.1.1",
+            "172.16.0.1",
+            "198.18.0.5",
+            "100.64.1.1",
+            "169.254.1.1",
+            "0.0.0.0",
+            "::1",
+            "fd00::1",
+        ];
+        for raw in private {
+            assert!(!super::is_public_ip(raw.parse().unwrap()), "{raw}");
+        }
+        for raw in ["14.23.28.107", "1.1.1.1", "2606:4700::1111"] {
+            assert!(super::is_public_ip(raw.parse().unwrap()), "{raw}");
+        }
+    }
+
+    #[test]
+    fn rewrites_only_host_part() {
+        let url = "ss://aes-256-gcm:pw@node.example.net:8443";
+        assert_eq!(super::ss_host(url), Some("node.example.net"));
+        assert_eq!(
+            super::rewrite_ss_url(url, "1.2.3.4".parse().unwrap()).as_deref(),
+            Some("ss://aes-256-gcm:pw@1.2.3.4:8443")
+        );
+        let v6 = "ss://m:pw@[2001:db8::1]:443";
+        assert_eq!(super::ss_host(v6), Some("2001:db8::1"));
+        assert_eq!(
+            super::rewrite_ss_url(v6, "2001:db8::2".parse().unwrap()).as_deref(),
+            Some("ss://m:pw@[2001:db8::2]:443")
+        );
+    }
 
     #[test]
     fn parses_connect_targets() {

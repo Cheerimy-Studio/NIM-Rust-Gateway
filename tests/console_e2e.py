@@ -61,10 +61,10 @@ def main():
                         cross = probe.post('/api/login', json={'username': 'admin', 'password': password},
                                            headers={'Origin': 'https://evil.example'})
                         check(cross.status_code == 403, '后台登录拒绝跨站 Origin')
-                        forged = probe.post('/api/user/login', content='{"username":"x","password":"y"}',
+                        forged = probe.post('/api/user/login', content='{"email":"x@example.test","password":"y"}',
                                             headers={'Content-Type': 'text/plain'})
                         check(forged.status_code == 415, '用户登录拒绝 text/plain 表单（登录 CSRF）')
-                        cross = probe.post('/api/user/login', json={'username': 'console-user', 'password': password},
+                        cross = probe.post('/api/user/login', json={'email': 'console-user@example.test', 'password': password},
                                            headers={'Sec-Fetch-Site': 'cross-site'})
                         check(cross.status_code == 403, '用户登录拒绝 cross-site 请求')
                         check(admin.post('/api/settings', json={'config': {
@@ -79,7 +79,7 @@ def main():
                         cross = probe.post('/api/login', json={'username': 'admin', 'password': password},
                                            headers={'Origin': 'https://evil.example'})
                         check(cross.status_code == 403, '未允许的域名仍拒绝登录')
-                    response = admin.post('/api/users', json={'username': 'console-user', 'password': password, 'balance': 2})
+                    response = admin.post('/api/users', json={'username': 'console-user', 'email': 'console-user@example.test', 'password': password, 'balance': 2})
                     check(response.status_code == 200, '创建测试用户')
                     response = admin.post('/api/upstreams', json={
                         'id': 'console-channel', 'name': '测试渠道', 'base': 'http://127.0.0.1:9/v1',
@@ -92,11 +92,11 @@ def main():
                         check(admin.get(path).status_code == 404, '已移除旧接口 ' + path)
                     with httpx.Client(base_url=base, trust_env=False, timeout=30) as user:
                         for _ in range(10):
-                            response = user.post('/api/user/login', json={'username': 'locked-account', 'password': 'wrong'})
+                            response = user.post('/api/user/login', json={'email': 'locked-account@example.test', 'password': 'wrong'})
                             check(response.status_code == 401, '限流预算内拒绝错误密码')
-                        response = user.post('/api/user/login', json={'username': 'locked-account', 'password': 'wrong'})
+                        response = user.post('/api/user/login', json={'email': 'locked-account@example.test', 'password': 'wrong'})
                         check(response.status_code == 429 and response.headers.get('retry-after') == '300', '第 11 次验证前限流')
-                        response = user.post('/api/user/login', json={'username': 'console-user', 'password': password})
+                        response = user.post('/api/user/login', json={'email': 'console-user@example.test', 'password': password})
                         check(response.status_code == 200, '共享来源下另一账户仍可登录')
                         user.headers['X-CSRF'] = response.json()['csrf']
                         reset = user.post('/api/user/forgot', headers={'Host': 'evil.example'},
@@ -189,7 +189,7 @@ def run_browser(base, admin, password):
         page.evaluate("localStorage.setItem('yz-notice-ok', '1')")
         page.reload()
         expect(page.locator('#login-view')).to_be_visible()
-        page.locator('#login-user').fill('console-user')
+        page.locator('#login-email').fill('console-user@example.test')
         page.locator('#login-pass').fill(password)
         page.locator('#login-go').click()
         expect(page.locator('#panel-view')).to_be_visible(timeout=30000)
@@ -316,31 +316,6 @@ def run_browser(base, admin, password):
         page.reload()
         expect(page.locator('.auto-route-card')).to_have_count(2)
         check(True, 'Auto 路由可新增多个、保存并按内容分支预览')
-        page.goto(base + '/admin#client01')
-        page.reload()
-        expect(page.locator('#pane-client01')).to_be_visible()
-        expect(page.locator('#c01-stats .stat')).to_have_count(4)
-        expect(page.locator('#c01-ad-empty')).to_be_visible()
-        page.locator('#c01-ad-new').click()
-        expect(page.locator('.ui-dialog')).to_be_visible()
-        page.locator('#c01f-id').fill('ui-ad')
-        page.locator('#c01f-title').fill('界面测试广告')
-        page.locator('#c01f-body').fill('测试正文')
-        page.locator('#c01f-placement').select_option('corner')
-        page.locator('#c01f-free').check()
-        with page.expect_response(lambda r: r.url.endswith('/api/client01/ads') and r.request.method == 'POST'):
-            page.locator('#c01f-save').click()
-        expect(page.locator('#c01-ad-rows tr')).to_have_count(1)
-        check('右下角' in page.locator('#c01-ad-rows tr').first.inner_text(), '广告编辑器保存位置与免费模型定向')
-        expect(page.locator('#c01-ad-pie .an-empty')).to_contain_text('暂无曝光')
-        expect(page.locator('#c01-stat-rows tr')).to_have_count(1)
-        check(page.locator('#c01-stat-refresh').count() == 1 and page.locator('#c01-stat-reset').count() == 1,
-              '广告投放数据提供曝光饼图与统计刷新/清空')
-        page.locator('#c01-free-models').fill('test-free')
-        with page.expect_response(lambda r: r.url.endswith('/api/client01/config') and r.request.method == 'POST'):
-            page.locator('#c01-save').click()
-        expect(page.locator('#c01-save-state')).to_contain_text('已保存')
-        check(page.locator('#c01-secret-state').inner_text() == '未配置', '未配置密钥时明确提示')
         page.goto(base + '/admin#analytics')
         page.reload()
         expect(page.locator('#pane-analytics')).to_be_visible()
