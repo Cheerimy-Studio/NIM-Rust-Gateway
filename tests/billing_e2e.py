@@ -121,8 +121,6 @@ def main():
                     logs=user.get('/api/user/logs').json()['rows']
                     check(len(logs)==6 and all(r['billing']['mode']=='token' and r['billing']['min_input']==100 and r['model']=='token-model' for r in logs),'所有协议和路由日志保留实际计费模型及价格档位')
                     check(all(r.get('client')=='01Code/0.2.1' for r in logs),'01Code 客户端版本写入调用日志')
-                    daily=user.get('/v1/usage?days=7',headers={'Authorization':'Bearer '+key,'X-Forwarded-Proto':'https'}).json()
-                    check(sum(r['requests'] for r in daily)==6 and sum(r['input_tokens'] for r in daily)==600 and sum(r['output_tokens'] for r in daily)==120,'日聚合保留六次调用与完整 token')
                     square=user.get('/api/user/models').json()['rows']; check(any(m['model']=='route' and any(p['rule']==price for p in m['pricing']) for m in square),'模型广场披露路由成员 token 价格')
                     route_sq=next(m for m in square if m['model']=='route')
                     check(len(route_sq.get('recent',[]))>=6 and route_sq.get('health')==100,'模型广场返回最近请求热力图与成功率')
@@ -144,8 +142,6 @@ def main():
                         '调用日志保留缓存命中 token 与缓存价: '+json.dumps(clog.get('billing'),ensure_ascii=False))
                     cat_cache=next(r for r in admin.get('/api/upstream-models').json()['rows'] if r['channel_id']=='billing-channel' and r['upstream']=='cache-model')
                     check(len(cat_cache.get('recent',[]))>=1,'模型接入行返回最近请求状态')
-                    daily=user.get('/v1/usage?days=7',headers={'Authorization':'Bearer '+key,'X-Forwarded-Proto':'https'}).json()
-                    check(sum(r['requests'] for r in daily)==7 and sum(r['input_tokens'] for r in daily)==1600,'日聚合计入缓存命中的完整输入 token')
                     # 原生 Anthropic usage：input_tokens 不含缓存读，需合计后计费
                     native_before=user.get('/api/user/me').json()['balance']
                     r=user.post('/v1/messages',headers=headers,json={'model':'native-model','max_tokens':30,'messages':[{'role':'user','content':'hi'}]})
@@ -154,8 +150,6 @@ def main():
                     check(native_charge==0.00246,f'原生 Anthropic usage 按实际 token 与缓存价计费: charge={native_charge}')
                     nlog=user.get('/api/user/logs').json()['rows'][0]
                     check(nlog.get('in_tok')==1600 and nlog.get('cached_tok')==600,'原生 Anthropic 缓存读计入输入且单独记录命中')
-                    daily=user.get('/v1/usage?days=7',headers={'Authorization':'Bearer '+key,'X-Forwarded-Proto':'https'}).json()
-                    check(sum(r['requests'] for r in daily)==8 and sum(r['input_tokens'] for r in daily)==3200,'日聚合累加原生 Anthropic 输入')
                     # 定价生命周期：取消接入/改名清价，未接入模型不可定价
                     life={'id':'lifecycle-channel','name':'Lifecycle','enabled':True,'base':f'http://127.0.0.1:{server.server_port}/v1',
                         'models':['life-a','life-b'],'prices':{'life-a':.1,'life-b':.2}}

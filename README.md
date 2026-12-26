@@ -96,7 +96,6 @@ POST /v1/embeddings
 POST /v1/responses             含流式事件转换
 POST /v1/messages              Anthropic，含流式事件转换
 GET  /v1/models、/v1/models/{id}
-GET  /v1/usage?days=7          用户用量（每日 requests / tokens / cost）
 GET  /admin                    管理后台
 GET  /webclaw                  WebClaw 测试台（后台 / 用户中心共用）
 GET  /user                     用户中心
