@@ -1335,6 +1335,19 @@ fn apply_tz_from_config() {
 
 #[tokio::main]
 async fn main() {
+    // 同机反向代理和本地联调可以只监听回环。显式配置无效时不能扩大监听范围。
+    let bind_ip = match std::env::var("NGW_BIND_IP") {
+        Err(std::env::VarError::NotPresent) => {
+            std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)
+        }
+        value => match value.ok().and_then(|ip| ip.parse().ok()) {
+            Some(ip) => ip,
+            None => {
+                eprintln!("[start] NGW_BIND_IP 必须是有效的 IPv4 或 IPv6 地址");
+                std::process::exit(2);
+            }
+        },
+    };
     apply_tz_from_config();
     // 旧混存用户日志表启动即拆分：概览统计/日志计数只读分表，不迁移就一直显示 0
     crate::users::migrate_legacy_logs_once();
@@ -1396,7 +1409,7 @@ async fn main() {
 
     let app = build_router();
 
-    let addr = SocketAddr::from(([0, 0, 0, 0], port));
+    let addr = SocketAddr::new(bind_ip, port);
     let listener = match bind_with_retry(addr, 15).await {
         Ok(l) => l,
         Err(e) => {
@@ -1404,7 +1417,7 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    eprintln!("[start] 监听 0.0.0.0:{}，后台 /admin", port);
+    eprintln!("[start] 监听 {addr}，后台 /admin");
     if let Err(e) = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),

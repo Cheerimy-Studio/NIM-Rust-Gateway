@@ -180,6 +180,8 @@ let busy = false;
 let aborter = null;
 let tokenCache = null;
 const MODEL_META = new Map();
+let modelLoadId = 0;
+let modelCursor = 0;
 let saveTimer = null;
 let renderTimer = null;
 let renderPartial = false;
@@ -265,8 +267,10 @@ function normalizeStored(raw) {
     stream: raw.stream !== false,
     effort: ['off','minimal','low','medium','high','max'].includes(raw.effort) ? raw.effort : '',
     agent: raw.agent === true,
+    // 旧项目只有布尔值，按需确认写入，避免恢复时扩大操作权限。
+    access_mode: raw.agent === true ? ([0, 1, 2].includes(raw.access_mode) ? raw.access_mode : 0) : -1,
     toolGuide: raw.toolGuide === true,
-    github: (() => { const g = raw.github && typeof raw.github === 'object' ? raw.github : {}; return {repo:clip(g.repo,200), branch:clip(g.branch,200)||'main', token:clip(g.token,500), allowWrite:g.allowWrite===true}; })(),
+    github: (() => { const g = raw.github && typeof raw.github === 'object' ? raw.github : {}; return {repo:clip(g.repo,200), branch:clip(g.branch,200)||'main', token:'', allowWrite:false}; })(),
     cacheHit: Number(raw.cacheHit) || 0,
     cacheTotal: Number(raw.cacheTotal) || 0,
     files: AGENT ? AGENT.cleanFiles(raw.files) : {},
@@ -283,11 +287,28 @@ function loadState() {
     const legacy = localStorage.getItem(LEGACY_KEY);
     if (legacy !== null) {
       text = legacy;
-      try { localStorage.setItem(LS_KEY, legacy); } catch (e) { /* 配额满就只读一次 */ }
+      // 读取后统一迁移，避免把旧版本的明文令牌复制到新键。
     }
   }
   let raw = null;
   try { raw = JSON.parse(text || 'null'); } catch (e) { raw = null; }
+  if (Array.isArray(raw?.projects)) {
+    let changed = false;
+    for (const project of raw.projects) {
+      if (project?.github && typeof project.github === 'object' && 'token' in project.github) {
+        delete project.github.token;
+        project.github.allowWrite = false;
+        changed = true;
+      }
+    }
+    const migrating = MODE === 'admin' && localStorage.getItem(LS_KEY) === null;
+    if (changed || migrating) {
+      try {
+        localStorage.setItem(LS_KEY, JSON.stringify(raw));
+        if (migrating) localStorage.removeItem(LEGACY_KEY);
+      } catch (e) { toast('无法清理旧存储，请检查浏览器存储空间', 'warning'); }
+    }
+  }
   const st = {version: 1, active: '', projects: []};
   if (raw && typeof raw === 'object') {
     st.active = typeof raw.active === 'string' ? raw.active : '';
@@ -312,7 +333,8 @@ function loadState() {
 
 function save() {
   try {
-    localStorage.setItem(LS_KEY, JSON.stringify(state));
+    const projects = state.projects.map(p => ({...p, github: {repo:p.github?.repo || '', branch:p.github?.branch || 'main'}}));
+    localStorage.setItem(LS_KEY, JSON.stringify({...state, projects}));
     return true;
   } catch (e) {
     const full = e && (e.name === 'QuotaExceededError' || e.code === 22);
@@ -586,13 +608,13 @@ function renderChat() {
   if (!p.messages.length) {
     const empty = el('div', 'dsh-empty');
     empty.innerHTML = '<div class="mark"><img src="/assets/lingyan.svg" alt="言灵中转"></div>' +
-      '<div class="empty-title">WebClaw</div>' +
-      '<div class="empty-sub">让 Agent 读写工作区或 GitHub 仓库，运行测试并修复问题。</div>';
+      '<div class="empty-title">今天想完成什么？</div>' +
+      '<div class="empty-sub">直接提问，或添加文件后切换访问模式，让 Agent 协助修改代码。</div>';
     const prompts = el('div', 'empty-prompts');
     for (const [label, text] of [
       ['解释这段代码', '解释当前工作区里主要文件的代码结构和作用。'],
       ['定位并修复问题', '检查当前工作区，定位可能存在的问题并修复。'],
-      ['补一组测试', '为当前工作区的核心逻辑补一组测试并运行。'],
+      ['补一组测试', '为当前工作区的核心逻辑补一组测试，并说明如何运行。'],
     ]) {
       const b = el('button', 'empty-prompt', label);
       b.type = 'button';
@@ -687,11 +709,10 @@ function syncInputs() {
   if (pn) pn.textContent = p.name || '未命名任务';
   ghRender();
   if (sel && p.model) {
-    const has = Array.from(sel.options).some(o => o.value === p.model);
-    if (!has) sel.appendChild(el('option', '', p.model));
-    sel.value = p.model;
+    // 已下线的型号不继续发请求，等待用户明确改选。
+    sel.value = Array.from(sel.options).some(o => o.value === p.model) ? p.model : '';
   }
-  renderContext();
+  renderModelMeta();
 }
 
 function ghRender() {
@@ -899,9 +920,21 @@ async function ensureToken(force) {
 async function loadModels(preferred) {
   const sel = $('#wc-model');
   if (!sel) return;
+  const requestId = ++modelLoadId;
+  const projectId = active()?.id;
   const keep = preferred || sel.value;
-  const models = new Set();
-  MODEL_META.clear();
+  const models = new Map();
+  const add = (id, m = {}) => {
+    if (typeof id !== 'string') return;
+    id = id.trim();
+    if (!id || id.length > 512 || /[\u0000-\u001f\u007f]/.test(id) || models.has(id)) return;
+    models.set(id, {
+      ctx: Number(m.context_length || m.context_window || m.ctx) || 0,
+      out: Number(m.max_output_tokens || m.out) || 0,
+      tps: Number(m.measured_tps || m.tps) || 0,
+      free: m.free === true, paid: m.paid === true,
+    });
+  };
 
   if (MODE === 'user') {
     // 用户只看模型广场（含定价与免费标记），不接触渠道配置
@@ -909,8 +942,7 @@ async function loadModels(preferred) {
       const d = await api('user/models');
       for (const r of (d.rows || [])) {
         if (!r || !r.model) continue;
-        models.add(r.model);
-        MODEL_META.set(r.model, {ctx:Number(r.ctx)||0, out:Number(r.out)||0, tps:Number(r.tps)||0});
+        add(r.model, r);
       }
     } catch (e) { /* 会话失效时留空，下面按无模型提示 */ }
   } else {
@@ -924,12 +956,7 @@ async function loadModels(preferred) {
         const d = await r.json();
         for (const m of (d.data || [])) {
           if (!m || !m.id) continue;
-          models.add(m.id);
-          MODEL_META.set(m.id, {
-            ctx:Number(m.context_length || m.context_window) || 0,
-            out:Number(m.max_output_tokens) || 0,
-            tps:Number(m.tps) || 0,
-          });
+          add(m.id, m);
         }
       }
     } catch (e) { /* 网关不可达时退回渠道配置 */ }
@@ -937,27 +964,108 @@ async function loadModels(preferred) {
       try {
         const d = await api('upstreams');
         for (const u of (d.rows || [])) {
-          for (const m of (u.models || [])) models.add(m);
-          for (const k of Object.keys(u.model_map || {})) models.add(k);
+          for (const m of (u.models || [])) add(m);
+          for (const k of Object.keys(u.model_map || {})) add(k);
         }
       } catch (e) { /* 未登录后台时没有渠道信息 */ }
     }
   }
 
+  if (requestId !== modelLoadId) return;
+  const selected = active()?.id === projectId ? (sel.value || keep) : active()?.model;
   sel.innerHTML = '';
-  if (!models.size) {
-    sel.appendChild(el('option', '', '无可用模型'));
-    return;
+  MODEL_META.clear();
+  for (const [id, meta] of models) {
+    MODEL_META.set(id, meta);
+    const option = el('option', '', id);
+    option.value = id;
+    sel.appendChild(option);
   }
-  for (const m of models) sel.appendChild(el('option', '', m));
-  sel.value = (keep && models.has(keep)) ? keep : models.values().next().value;
+  sel.value = selected ? (models.has(selected) ? selected : '') : (models.keys().next().value || '');
   renderModelMeta();
+}
+
+function modelMetaLabel(meta) {
+  if (!meta) return '暂无可用模型';
+  const parts = [];
+  if (meta.ctx) parts.push(fmtCtx(meta.ctx) + ' 上下文');
+  if (meta.out) parts.push(fmtCtx(meta.out) + ' 输出');
+  if (meta.tps) parts.push('约 ' + meta.tps + ' tok/s');
+  return parts.join(' · ') || '拖动滑块调整思考强度';
+}
+
+function showModelList(open) {
+  $('#wc-model-summary').hidden = open;
+  $('#wc-model-catalog').hidden = !open;
+  const input = $('#wc-model-search');
+  input.value = '';
+  modelCursor = Math.max(0, Array.from($('#wc-model').options).findIndex(o => o.value === $('#wc-model').value));
+  renderModelPicker();
+  (open ? input : $('#wc-model-choose')).focus({preventScroll:true});
+}
+
+function highlightModel() {
+  const list = $('#wc-model-list');
+  const input = $('#wc-model-search');
+  const rows = list.querySelectorAll('[role="option"]');
+  rows.forEach((row, i) => row.classList.toggle('focused', i === modelCursor));
+  const row = rows[modelCursor];
+  if (row) {
+    input.setAttribute('aria-activedescendant', row.id);
+    row.scrollIntoView({block:'nearest'});
+  } else input.removeAttribute('aria-activedescendant');
+}
+
+function renderModelPicker() {
+  const sel = $('#wc-model');
+  const current = sel.value;
+  const label = $('#wc-model-btn-label');
+  label.textContent = current || '选择模型';
+  label.title = current;
+  $('#wc-model-current').textContent = current || '选择模型';
+  $('#wc-model-detail').textContent = !current && sel.options.length ? '原模型已不可用，请重新选择' : modelMetaLabel(MODEL_META.get(current));
+  if ($('#wc-model-pop').hidden || $('#wc-model-catalog').hidden) return;
+  const list = $('#wc-model-list');
+  const query = $('#wc-model-search').value.trim().toLowerCase();
+  const shown = Array.from(sel.options).filter(o => o.value.toLowerCase().includes(query));
+  $('#wc-model-count').textContent = (query ? shown.length + ' / ' : '') + sel.options.length + ' 个';
+  list.innerHTML = '';
+  if (!shown.length) {
+    list.appendChild(el('div', 'model-empty', sel.options.length ? '没有匹配的模型' : '暂无可用模型，请刷新或检查连接'));
+  }
+  shown.forEach((option, index) => {
+    const value = option.value;
+    const meta = MODEL_META.get(value) || {};
+    const row = el('button', 'model-row' + (value === current ? ' active' : ''));
+    row.id = 'wc-model-option-' + index;
+    row.type = 'button';
+    row.tabIndex = -1;
+    row.title = value + ' · ' + modelMetaLabel(meta);
+    row.setAttribute('role', 'option');
+    row.setAttribute('aria-selected', String(value === current));
+    row.appendChild(el('span', 'model-name', value));
+    if (meta.ctx) row.appendChild(el('span', 'model-sub', fmtCtx(meta.ctx)));
+    if (meta.free || meta.paid) row.appendChild(el('span', 'model-chip' + (meta.paid ? ' paid' : ''),
+      meta.paid ? (meta.free ? '混合' : '付费') : '免费'));
+    if (value === current) row.appendChild(el('i', 'bi bi-check-lg'));
+    row.onclick = event => {
+      // change 会重绘列表并移除当前行，阻止外层把这次选择误判为点击弹窗外部。
+      event.stopPropagation();
+      sel.value = value;
+      sel.dispatchEvent(new Event('change', {bubbles:true}));
+      showModelList(false);
+    };
+    list.appendChild(row);
+  });
+  modelCursor = Math.min(modelCursor, Math.max(0, shown.length - 1));
+  highlightModel();
 }
 
 function renderModelMeta() {
   const node = $('#wc-model-meta');
   const meta = MODEL_META.get($('#wc-model').value);
   if (node) node.textContent = meta && meta.tps ? '约 ' + meta.tps + ' tok/s' : '';
+  renderModelPicker();
   renderContext();
 }
 
@@ -971,13 +1079,15 @@ function syncEffortUI() {
   const value = EFFORTS.includes(sel.value) ? sel.value : '';
   const label = effortLabel(value);
   const button = $('#wc-effort-btn-label');
-  if (button) button.textContent = '思考：' + label;
+  if (button) button.textContent = label;
   const range = $('#wc-effort-range');
-  if (range) range.value = String(Math.max(0, EFFORTS.indexOf(value)));
+  if (range) {
+    range.value = String(Math.max(0, EFFORTS.indexOf(value)));
+    range.setAttribute('aria-valuetext', label);
+    range.style.setProperty('--fill', (Number(range.value) / (EFFORTS.length - 1) * 100) + '%');
+  }
   const head = $('#wc-effort-label');
   if (head) head.textContent = label;
-  const note = $('#wc-effort-note');
-  if (note) note.textContent = label;
 }
 
 function setEffort(value) {
@@ -996,9 +1106,21 @@ function cycleEffort() {
 }
 
 function closePops(except) {
-  for (const id of ['#wc-context-pop', '#wc-effort-pop', '#wc-access-pop']) {
+  for (const id of ['#wc-context-pop', '#wc-access-pop', '#wc-model-pop']) {
     const node = $(id);
     if (node && id !== except) node.hidden = true;
+  }
+  if (except !== '#wc-model-pop') {
+    const btn = $('#wc-model-btn');
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+  }
+}
+
+function fitModelPop() {
+  const pop = $('#wc-model-pop');
+  const composer = document.querySelector('.composer');
+  if (pop && !pop.hidden && composer?.getBoundingClientRect) {
+    pop.style.setProperty('--pop-room', Math.max(100, composer.getBoundingClientRect().top - 18) + 'px');
   }
 }
 
@@ -1011,6 +1133,7 @@ function togglePop(id) {
   if (!node.hidden) {
     if (id === '#wc-context-pop') renderContext();
     if (id === '#wc-access-pop') syncAccessUI();
+    if (id === '#wc-model-pop') { fitModelPop(); showModelList(false); }
     syncEffortUI();
   }
 }
@@ -1315,6 +1438,7 @@ async function send() {
   const mode = accessMode(p);
   const agentEnabled = mode >= 0 && !!AGENT;
   const userSys = ($('#wc-system').value || '').trim();
+  closePops();
   const modelMeta = MODEL_META.get(model);
   const sys = agentEnabled && AGENT.systemPromptFor
     ? [AGENT.systemPromptFor(mode),
@@ -1349,7 +1473,7 @@ async function send() {
   const note = s => { if (raw.length < MAX_RAW) raw.push(clip(s, MAX_RAW_CHARS)); };
 
   try {
-    const headers = {'Content-Type': 'application/json', 'X-NGW-Skip-Training': '1'};
+    const headers = {'Content-Type': 'application/json', 'X-NGW-Skip-Training': '1', 'X-01Code-Client': 'WebClaw'};
     const tok = await ensureToken(false);
     if (tok) headers.Authorization = 'Bearer ' + tok;
 
@@ -1373,24 +1497,28 @@ async function send() {
 
     if (!r.ok) {
       const txt = await r.text();
-      note(txt);
+      if (!tok || !txt.includes(tok)) note(txt);
       let msg = txt.slice(0, 300);
       try {
         const j = JSON.parse(txt);
         if (j && j.error) msg = j.error.message || msg;
       } catch (e) { /* 非 JSON 就原样显示 */ }
-      reply.err = msg || ('HTTP ' + status);
+      reply.err = (tok && String(msg).includes(tok)) ? ('HTTP ' + status) : (msg || ('HTTP ' + status));
       if (status >= 500) reply.err += '（请到后台「模型接入」确认模型已接入、渠道有可用账号）';
       const rid = r.headers.get('x-request-id') || '';
       if (/^[A-Za-z0-9_-]{1,64}$/.test(rid)) reply.err += ' [请求 ' + rid + ']';
-    } else if (!stream) {
+    } else if (!stream || format === 'application/json') {
       const txt = await r.text();
       note(txt);
       ttfb = performance.now() - t0;
       let j = null;
       try { j = JSON.parse(txt); } catch (e) { j = null; }
       if (j) {
-        const msg = ((j.choices || [])[0] || {}).message || {};
+        const choice = j.choices?.[0] || {};
+        const msg = choice.message || {};
+        if (msg.tool_calls?.length && ['length', 'content_filter'].includes(choice.finish_reason)) {
+          throw new Error('工具调用不完整，已停止本轮执行');
+        }
         reply.content = clip(typeof msg.content === 'string' ? msg.content : '', MAX_CONTENT);
         reply.reasoning = clip(typeof msg.reasoning_content === 'string' ? msg.reasoning_content
           : (typeof msg.reasoning === 'string' ? msg.reasoning : ''), MAX_CONTENT);
@@ -1410,43 +1538,53 @@ async function send() {
       const reader = r.body.getReader();
       const dec = new TextDecoder();
       let buf = '';
+      let ended = false;
+      let finishReason = '';
       const handleFrame = frame => {
-        for (const line of frame.split(/\r?\n/)) {
+        if (ended) return;
+        if (frame.length > 1024 * 1024) throw new Error('事件流单帧过大，已停止接收');
+        for (const line of frame.split(/\r\n|\n|\r/)) {
           const t = line.trim();
           if (!t || t.startsWith(':')) continue;
           if (!t.startsWith('data:')) continue;
           const payload = t.slice(5).trim();
           if (!payload) continue;
           note(payload);
-          if (payload === '[DONE]') continue;
+          if (payload === '[DONE]') { ended = true; return; }
           if (ttfb === null) ttfb = performance.now() - t0;
           events++;
           let j = null;
-          try { j = JSON.parse(payload); } catch (e) { return; }
-          if (j.error) { reply.err = j.error.message || JSON.stringify(j.error); return; }
+          try { j = JSON.parse(payload); } catch (e) { throw new Error('模型返回了不完整的事件，已停止本轮'); }
+          if (j.error) { reply.err = j.error.message || JSON.stringify(j.error); ended = true; return; }
+          finishReason = j.choices?.[0]?.finish_reason || finishReason;
           parseDelta(j, reply, roundStats);
           if (reply.content.length > MAX_CONTENT) reply.content = reply.content.slice(0, MAX_CONTENT);
           scheduleRender(true);
           scheduleSave();
         }
       };
-      for (;;) {
-        const chunk = await reader.read();
-        if (chunk.done) break;
-        buf += dec.decode(chunk.value, {stream: true});
-        if (buf.length > 1024 * 1024) throw new Error('事件流单帧过大，已停止接收');
-        buf = consumeFrames(buf, handleFrame);
+      try {
+        while (!ended) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          buf = consumeFrames(buf + dec.decode(chunk.value, {stream:true}), handleFrame);
+          if (!ended && buf.length > 1024 * 1024) throw new Error('事件流单帧过大，已停止接收');
+        }
+        buf += dec.decode();
+        if (!ended && buf.trim()) handleFrame(buf);
+        if (reply.tool_calls?.length && ((!ended && !finishReason) || ['length', 'content_filter'].includes(finishReason))) {
+          throw new Error('工具调用不完整，已停止本轮执行');
+        }
+      } finally {
+        if (ended || aborter.signal.aborted) await reader.cancel?.().catch(() => {});
       }
-      // 上游可能不发末尾空行就断开：残留的最后一帧仍然算数
-      buf += dec.decode();
-      if (buf.trim()) handleFrame(buf);
     } else {
       reply.err = '无响应体（HTTP ' + status + '）';
     }
     stats.inTok += roundStats.inTok; stats.outTok += roundStats.outTok; stats.cachedTok += roundStats.cachedTok; stats.upModel = roundStats.upModel;
     p.cacheHit = (p.cacheHit || 0) + roundStats.cachedTok;
     p.cacheTotal = (p.cacheTotal || 0) + roundStats.inTok;
-    if (agentEnabled) {
+    if (agentEnabled && !reply.err) {
       const allowed = AGENT.tools.map(t => t.function.name);
       const parsed = parseTextToolCalls(reply.content, allowed);
       if (parsed.calls.length) {
@@ -1530,7 +1668,7 @@ function projectForExport(p) {
     toolGuide: p.toolGuide === true,
     cacheHit: p.cacheHit || 0,
     cacheTotal: p.cacheTotal || 0,
-    github: p.github ? {repo:p.github.repo||'',branch:p.github.branch||'main',allowWrite:p.github.allowWrite===true} : undefined,
+    github: p.github ? {repo:p.github.repo||'',branch:p.github.branch||'main'} : undefined,
     files: p.files || {},
     created_at: p.created_at || 0,
     updated_at: p.updated_at || 0,
@@ -1628,6 +1766,10 @@ function extractProjects(data) {
     if (out.length >= MAX_PROJECTS) break;
     const p = normalizeStored(raw);
     if (!p) continue;
+    // 导入的项目不能携带工具授权或跳过首次确认。
+    p.agent = false;
+    p.access_mode = -1;
+    p.toolGuide = false;
     p.id = uid();          // 一律换新 id：避免导入覆盖本地同 id 项目
     out.push(p);
   }
@@ -1757,7 +1899,22 @@ function applyMode() {
   }
 }
 
+function showDrawer(id = '') {
+  for (const [panel, trigger] of [['#wc-sidebar','#wc-show-projects'], ['#wc-tools','#wc-show-tools']]) {
+    $(panel).classList.toggle('open', id === panel);
+    $(trigger).setAttribute('aria-expanded', String(id === panel));
+  }
+  $('#wc-drawer-shade').hidden = !id;
+  if (id) closePops();
+}
+
 function bindUI() {
+  $('#wc-show-projects').onclick = () => showDrawer('#wc-sidebar');
+  $('#wc-show-tools').onclick = () => showDrawer('#wc-tools');
+  $('#wc-drawer-shade').onclick = () => showDrawer();
+  window.addEventListener('resize', () => {
+    if (window.innerWidth > 1180 || (window.innerWidth > 860 && $('#wc-sidebar').classList.contains('open'))) showDrawer();
+  });
   const list = $('#wc-projects');
   list.addEventListener('click', e => {
     const item = e.target.closest('.proj');
@@ -1773,9 +1930,10 @@ function bindUI() {
       return;
     }
     switchProject(id);
+    showDrawer();
   });
 
-  $('#wc-new').onclick = guard(createProject);
+  $('#wc-new').onclick = guard(() => { createProject(); showDrawer(); });
   $('#wc-clear').onclick = guard(clearChat);
   $('#wc-send').onclick = guard(send);
   $('#wc-stop').onclick = stop;
@@ -1794,7 +1952,8 @@ function bindUI() {
     tokenCache = null;
     await ensureToken(true);
     await loadModels(active() && active().model);
-    toast('模型已刷新');
+    if (MODEL_META.size) toast('模型已刷新');
+    else toast('暂无可用模型，请检查连接与权限', 'warning');
   });
 
   $('#wc-token-fetch').onclick = guard(async () => {
@@ -1843,7 +2002,6 @@ function bindUI() {
   });
 
   $('#wc-context').onclick = () => togglePop('#wc-context-pop');
-  $('#wc-effort-btn').onclick = () => togglePop('#wc-effort-pop');
   $('#wc-access-btn').onclick = () => togglePop('#wc-access-pop');
   document.querySelectorAll('#wc-access-pop .access-opt').forEach(btn => {
     btn.onclick = () => {
@@ -1861,7 +2019,9 @@ function bindUI() {
   });
   $('#wc-effort-range').oninput = () => setEffort(EFFORTS[Number($('#wc-effort-range').value) || 0]);
   document.addEventListener('click', e => {
-    if (!e.target.closest('.wc-pop') && !e.target.closest('#wc-context') && !e.target.closest('#wc-effort-btn') && !e.target.closest('#wc-access-btn')) closePops();
+    if (!e.target.closest('.wc-pop') && !e.target.closest('#wc-context') && !e.target.closest('#wc-access-btn') && !e.target.closest('#wc-model-btn')) {
+      closePops();
+    }
   });
   document.addEventListener('keydown', e => {
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 't') {
@@ -1889,6 +2049,37 @@ function bindUI() {
     p.updated_at = Date.now();
     renderModelMeta();
     scheduleSave();
+  });
+
+  window.addEventListener('resize', fitModelPop);
+  $('#wc-model-btn').onclick = () => {
+    togglePop('#wc-model-pop');
+    $('#wc-model-btn').setAttribute('aria-expanded', String(!$('#wc-model-pop').hidden));
+  };
+  $('#wc-model-choose').onclick = $('#wc-model-browse').onclick = () => showModelList(true);
+  $('#wc-model-back').onclick = () => showModelList(false);
+  $('#wc-model-search').addEventListener('input', () => {
+    modelCursor = 0;
+    renderModelPicker();
+  });
+  $('#wc-model-search').addEventListener('keydown', e => {
+    if (e.isComposing || !['Enter','ArrowUp','ArrowDown'].includes(e.key)) return;
+    e.preventDefault();
+    const rows = $('#wc-model-list').querySelectorAll('[role="option"]');
+    if (!rows.length) return;
+    if (e.key === 'Enter') { rows[modelCursor].click(); return; }
+    modelCursor = Math.max(0, Math.min(rows.length - 1, modelCursor + (e.key === 'ArrowUp' ? -1 : 1)));
+    highlightModel();
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || e.isComposing || document.querySelector('.mask, .ui-mask')) return;
+    if (!$('#wc-drawer-shade').hidden) { showDrawer(); return; }
+    if (!$('#wc-model-pop').hidden) {
+      e.preventDefault();
+      if (!$('#wc-model-catalog').hidden) { showModelList(false); return; }
+      $('#wc-model-btn').focus();
+    }
+    closePops();
   });
 
   $('#wc-input').addEventListener('keydown', e => {

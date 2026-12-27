@@ -9,7 +9,7 @@ async function scenario(status) {
   const get = id => {if(!nodes.has(id)) nodes.set(id,make()); return nodes.get(id)};
   const document = {querySelector:get,getElementById:id=>get('#'+id),querySelectorAll:()=>[],createElement:make,body:make()};
   const calls = [];
-  const ctx = vm.createContext({document,window:{addEventListener(){},NGW_UI:{}},location:{hash:'',origin:'http://localhost',search:''},history:{replaceState(){}},
+  const ctx = vm.createContext({document,window:{addEventListener(){},NGW_UI:{consoleNav:()=>()=>{}}},location:{hash:'',origin:'http://localhost',search:''},history:{replaceState(){}},
     URLSearchParams,localStorage:{getItem:()=>null,setItem(){}},setInterval:()=>0,setTimeout:()=>0,clearTimeout(){},navigator:{},console,
     fetch:async url=> {
       calls.push(url);
@@ -26,7 +26,11 @@ async function scenario(status) {
     assert.equal(get('#ov-balance').textContent,'1.000001');
     assert.equal(get('#ov-cost').textContent,'¥0.000001');
     assert.equal(get('#api-base').value,'http://localhost/v1');
-    assert.ok(calls.some(url=>url.endsWith('/keys')));
+    assert.ok(!calls.some(url=>url.endsWith('/keys')), '概览不应预取完整密钥');
+    assert.equal(calls.filter(url=>url.endsWith('/sign')).length,1);
+    vm.runInContext("activateUser('keys')",ctx);
+    await new Promise(r=>setImmediate(r));
+    assert.equal(calls.filter(url=>url.endsWith('/keys')).length,1);
   } else {
     assert.equal(get('#login-view').style.display,'flex');
     assert.equal(get('#panel-view').style.display,'none');

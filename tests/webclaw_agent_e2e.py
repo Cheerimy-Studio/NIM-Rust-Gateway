@@ -125,7 +125,24 @@ def main():
                     page.on("pageerror", lambda e: errors.append(str(e)))
                     page.goto(base + "/webclaw")
                     page.wait_for_function("() => document.querySelector('#wc-model')?.options.length > 0")
-                    page.select_option("#wc-model", "mini/kimi-k3")
+                    for width, height in [(390, 780), (1440, 1000)]:
+                        page.set_viewport_size({"width": width, "height": height})
+                        page.click("#wc-model-btn")
+                        page.wait_for_selector("#wc-model-summary")
+                        page.click("#wc-model-choose")
+                        page.fill("#wc-model-search", "kimi-k3")
+                        page.wait_for_selector("#wc-model-list .model-row")
+                        page.wait_for_timeout(200)
+                        rect = page.locator("#wc-model-pop").bounding_box()
+                        assert rect and rect["x"] >= 0 and rect["x"] + rect["width"] <= width + 1, rect
+                        assert rect["y"] >= 0 and rect["y"] + rect["height"] <= height + 1, rect
+                        page.screenshot(path=str(shots / f"webclaw-picker-{width}.png"))
+                        page.keyboard.press("Enter")
+                        assert page.input_value("#wc-model") == "mini/kimi-k3"
+                        page.wait_for_selector("#wc-model-summary")
+                        page.screenshot(path=str(shots / f"webclaw-effort-{width}.png"))
+                        page.keyboard.press("Escape")
+                        assert not page.is_visible("#wc-model-pop")
                     page.click("#wc-access-btn")
                     page.click('#wc-access-pop .access-opt[data-mode="1"]')
                     assert page.locator("#wc-access-label").inner_text() == "自主模式"

@@ -18,7 +18,9 @@ class El {
     this.checked = false;
     this.disabled = false;
     this.dataset = {};
-    this.style = {};
+    this.style = {setProperty(k, v) { this[k] = v; }};
+    this.hidden = true;
+    this.attributes = {};
     this.children = [];
     this.scrollTop = 0;
     this.scrollHeight = 0;
@@ -46,11 +48,15 @@ class El {
   append(...cs) { this.children.push(...cs); }
   remove() {}
   addEventListener(n, f) { this.handlers[n] = f; }
+  setAttribute(k, v) { this.attributes[k] = String(v); }
+  removeAttribute(k) { delete this.attributes[k]; }
+  dispatchEvent(e) { this.handlers[e.type]?.(e); }
+  scrollIntoView() {}
   querySelector() { return null; }
-  querySelectorAll() { return []; }
+  querySelectorAll(sel) { return sel === '[role="option"]' ? this.children.filter(c => c.attributes.role === 'option') : []; }
   focus() {}
   select() {}
-  click() {}
+  click() { this.onclick?.({stopPropagation() {}}); }
 }
 
 function makeDoc() {
@@ -72,7 +78,12 @@ function makeDoc() {
       createElement: t => new El(t),
       createTextNode: t => ({nodeType: 3, textContent: String(t)}),
       addEventListener() {},
-      body: {appendChild() {}},
+      body: {appendChild(node) {
+        if (node.className !== 'mask') return;
+        const actions = node.children[0].children.at(-1);
+        assert.ok(['wc-dialog-actions','dialog-foot'].includes(actions.className));
+        queueMicrotask(() => actions.children.at(-1).click());
+      }},
       removeEventListener() {},
     },
   };
@@ -115,7 +126,7 @@ function fetchStub(url, init = {}) {
   }
   if (u.endsWith('/v1/models')) {
     return Promise.resolve({ok: true, status: 200, headers: {get: () => 'application/json'},
-      json: async () => ({data: [{id: 'mock-model'}, {id: 'dsml-model', context_length: 8000, max_output_tokens: 1024, tps: 50}]}), text: async () => '{}'});
+      json: async () => ({data: [{id: 'mock-model'}, {id:'agent-model'}, {id:'err-model'}, {id: 'dsml-model', context_length: 8000, max_output_tokens: 1024, tps: 50}]}), text: async () => '{}'});
   }
   if (u.endsWith('/v1/chat/completions')) {
     const body = JSON.parse(init.body || '{}');
@@ -185,7 +196,7 @@ const ctx = vm.createContext({
   performance: {now: () => Date.now()},
   TextDecoder,
   TextEncoder,
-  DOMException,
+  Event, DOMException,
   AbortController,
   Blob: class { constructor(p) { this.text = String(p[0]); } },
   URL: {createObjectURL: () => 'blob:x', revokeObjectURL() {}},
@@ -200,13 +211,15 @@ const ctx = vm.createContext({
 ctx.window.document = document;
 
 vm.runInContext(fs.readFileSync('web/webclaw-agent.js','utf8'),ctx);
-vm.runInContext(src, ctx);
+vm.runInContext(src.replace('window.NGW_CLAW = {', 'window.NGW_CLAW = {active, save, loadState, normalizeStored, extractProjects, '), ctx);
 
 const flush = async (n = 12) => { for (let i = 0; i < n; i++) await new Promise(r => setTimeout(r, 0)); };
 
 let n = 0;
 const ok = (label, fn) => { fn(); n++; console.log('PASS ' + label); };
 
+// 未处理的确认弹窗会让 Promise 悬空，Node 此时也可能以 0 退出。
+process.exitCode = 1;
 (async () => {
   await flush();
 
@@ -218,6 +231,25 @@ const ok = (label, fn) => { fn(); n++; console.log('PASS ' + label); };
 
   ok('初始化时把后台令牌带进请求', () => {
     assert.equal(get('#wc-token').value, 'sk-test');
+  });
+
+  ok('双层选择器支持搜索、键盘选择与思考档位', () => {
+    get('#wc-model-btn').click();
+    assert.equal(get('#wc-model-pop').hidden, false);
+    get('#wc-model-choose').click();
+    const search = get('#wc-model-search');
+    search.value = 'DSML';
+    search.handlers.input();
+    assert.equal(get('#wc-model-list').children.length, 1);
+    search.handlers.keydown({key:'Enter', preventDefault() {}});
+    assert.equal(get('#wc-model').value, 'dsml-model');
+    assert.equal(get('#wc-model-catalog').hidden, true);
+    assert.match(get('#wc-model-detail').textContent, /8k 上下文.*输出.*50 tok/);
+    get('#wc-effort-range').value = '5';
+    get('#wc-effort-range').oninput();
+    assert.equal(get('#wc-effort').value, 'high');
+    get('#wc-model-btn').click();
+    assert.equal(get('#wc-model-pop').hidden, true);
   });
 
   // 主链路：流式发送
@@ -332,7 +364,26 @@ const ok = (label, fn) => { fn(); n++; console.log('PASS ' + label); };
     assert.ok(!calls[0].body.messages.some(m => m.role === 'user' && m.content === 'source'));
   });
   const tool = (name,args) => ({type:'function',function:{name,arguments:JSON.stringify(args)}});
-  const project = {id:'safe',files:{}};
+  const project = {id:'safe', files:{}, agent:true, access_mode:0};
+  ok('刷新保持原有权限，导入不沿用工具授权或 GitHub 令牌', () => {
+    const api = ctx.window.NGW_CLAW;
+    const current = api.active();
+    const old = current.github;
+    current.github = {repo:'a/b', branch:'main', token:'dummy-secret', allowWrite:true};
+    api.save();
+    assert.ok(!store.get(LS_KEY).includes('dummy-secret'));
+    const saved = api.loadState();
+    const p = saved.projects.find(p => p.id === saved.active);
+    assert.equal(p.access_mode, 1);
+    assert.equal(p.github.allowWrite, false);
+    current.github = old;
+    const legacy = api.normalizeStored({agent:true});
+    assert.equal(legacy.access_mode, 0);
+    const imported = api.extractProjects([{messages:[],agent:true,access_mode:2,toolGuide:true,github:{token:'dummy-secret',allowWrite:true}}])[0];
+    assert.equal(imported.access_mode, -1);
+    assert.equal(imported.toolGuide, false);
+    assert.equal(imported.github.token, '');
+  });
   for (const path of ['../secret','/etc/passwd','a/../b','C:\\x','__proto__/x']) {
     await assert.rejects(() => ctx.window.NGW_AGENT.execute(project,tool('workspace_write',{path,content:'x'})));
   }

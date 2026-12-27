@@ -22,7 +22,9 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="ngw-routing-", dir=work) as tmp:
         env = {**os.environ, "NGW_DATA_DIR": tmp, "NGW_ADMIN_PASSWORD": "routing-admin-pass"}
-        proc = subprocess.Popen([str(ROOT / "target" / "release" / "nim-gateway.exe"), "--port", str(port)], cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        default = ROOT / "target" / "release" / ("nim-gateway.exe" if os.name == "nt" else "nim-gateway")
+        binary = os.environ.get("NGW_GW_EXE", str(default))
+        proc = subprocess.Popen([binary, "--port", str(port)], cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             base = f"http://127.0.0.1:{port}"
             with httpx.Client(base_url=base, trust_env=False, timeout=20) as c:

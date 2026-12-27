@@ -14,7 +14,8 @@
 </head>
 <body data-page="webclaw">
 <div class="layout">
-  <aside class="sidebar">
+  <button id="wc-drawer-shade" type="button" hidden aria-label="收起侧栏"></button>
+  <aside class="sidebar" id="wc-sidebar" aria-label="任务列表">
     <div class="brand">
       <span class="mark"><img src="/assets/lingyan.svg" alt="言灵中转"></span>
       <span class="bt">言灵中转<span class="bt-badge">WebClaw</span></span>
@@ -41,13 +42,15 @@
 
   <main class="content">
     <header class="workspace-head">
+      <button id="wc-show-projects" class="drawer-toggle" type="button" aria-label="任务列表" aria-controls="wc-sidebar" aria-expanded="false"><i class="bi bi-layout-sidebar"></i></button>
       <div class="crumb"><span>WebClaw</span><i class="bi bi-chevron-right"></i><b id="wc-project-name">默认任务</b></div>
       <div class="head-actions">
         <span id="wc-hint" class="scope-chip"></span>
-        <button id="wc-reload" class="btn btn-sm"><i class="bi bi-arrow-clockwise"></i>刷新模型</button>
-        <button id="wc-clear" class="btn btn-sm"><i class="bi bi-eraser"></i>清空</button>
-        <button id="wc-export-one" class="btn btn-sm"><i class="bi bi-download"></i>导出</button>
+        <button id="wc-reload" aria-label="刷新模型" title="刷新模型" class="btn btn-sm"><i class="bi bi-arrow-clockwise"></i>刷新模型</button>
+        <button id="wc-clear" aria-label="清空对话" title="清空对话" class="btn btn-sm"><i class="bi bi-eraser"></i>清空</button>
+        <button id="wc-export-one" aria-label="导出任务" title="导出任务" class="btn btn-sm"><i class="bi bi-download"></i>导出</button>
       </div>
+      <button id="wc-show-tools" class="drawer-toggle" type="button" aria-label="工作区与工具" aria-controls="wc-tools" aria-expanded="false"><i class="bi bi-sliders"></i></button>
     </header>
 
     <div class="chat-wrap"><div class="card chat" id="wc-chat" aria-live="polite"></div></div>
@@ -59,7 +62,10 @@
         <button id="wc-attach" class="icon-btn" type="button" title="添加文本文件"><i class="bi bi-plus-lg"></i></button>
         <button id="wc-access-btn" class="access-pill" type="button" title="访问模式"><i id="wc-access-icon" class="bi bi-chat-dots"></i><span id="wc-access-label">仅对话</span><i class="bi bi-chevron-down"></i></button>
         <span id="wc-model-meta" class="model-meta"></span>
-        <select id="wc-model" class="form-select form-select-sm" aria-label="模型"></select>
+        <button id="wc-model-btn" class="model-btn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="wc-model-pop" title="选择模型与思考强度">
+          <span id="wc-model-btn-label">选择模型</span><span id="wc-effort-btn-label">默认</span><i class="bi bi-chevron-down"></i>
+        </button>
+        <select id="wc-model" class="d-none" aria-label="模型"></select>
         <button id="wc-context" class="ctx-btn" type="button" title="查看上下文容量"><i class="bi bi-pie-chart"></i><span id="wc-ctx-label">上下文</span></button>
         <select id="wc-effort" class="d-none" aria-label="思考强度">
           <option value="">默认</option>
@@ -70,7 +76,6 @@
           <option value="high">高</option>
           <option value="max">最高</option>
         </select>
-        <button id="wc-effort-btn" class="effort-btn" type="button" title="思考强度"><i class="bi bi-lightbulb"></i><span id="wc-effort-btn-label">思考：默认</span></button>
         <span class="spacer"></span>
         <button id="wc-send" class="send-btn" type="button" title="发送"><i class="bi bi-arrow-up"></i></button>
         <button id="wc-stop" class="btn btn-outline-danger" disabled>停止</button>
@@ -88,19 +93,34 @@
           <button class="access-opt" type="button" data-mode="-1"><i class="bi bi-chat-dots"></i><span><b>仅对话</b><small>不启用工具，纯文本对话</small></span><i class="bi bi-check2"></i></button>
           <button class="access-opt" type="button" data-mode="0"><i class="bi bi-shield"></i><span><b>普通模式</b><small>有变更时询问是否同意，仅访问工作区</small></span><i class="bi bi-check2"></i></button>
           <button class="access-opt" type="button" data-mode="1"><i class="bi bi-shield-check"></i><span><b>自主模式</b><small>有风险时询问，工作区内改动自动生效</small></span><i class="bi bi-check2"></i></button>
-          <button class="access-opt" type="button" data-mode="2"><i class="bi bi-shield-fill-check"></i><span><b>完全访问</b><small>拥有电脑最高权限，可操作任何已连接目录与仓库</small></span><i class="bi bi-check2"></i></button>
+          <button class="access-opt" type="button" data-mode="2"><i class="bi bi-shield-fill-check"></i><span><b>完全访问</b><small>可自动修改已授权的工作区，仓库写入仍需单独授权</small></span><i class="bi bi-check2"></i></button>
         </div>
-        <div class="access-note">写入本机目录、提交仓库或触发 Actions 仍受 GitHub 绑定授权约束。</div>
+        <div class="access-note">本机目录需手动连接。提交仓库或触发 Actions 需先绑定并允许写入。</div>
       </div>
-      <div id="wc-effort-pop" class="wc-pop effort-pop" hidden>
-        <div class="pop-head"><span>思考强度</span><b id="wc-effort-label">默认</b></div>
-        <input id="wc-effort-range" class="range" type="range" min="0" max="6" step="1" value="0">
-        <div class="effort-scale"><span>关闭</span><span>最低</span><span>中</span><span>最高</span></div>
-        <div class="effort-note"><span>Ctrl+T 快速切换</span><span id="wc-effort-note">默认</span></div>
+      <div id="wc-model-pop" class="wc-pop model-pop" role="dialog" aria-label="模型与思考强度" hidden>
+        <div id="wc-model-summary">
+          <button id="wc-model-choose" class="model-choose" type="button" title="选择模型">
+            <b id="wc-effort-label">默认</b>
+            <span><span id="wc-model-current">选择模型</span><i class="bi bi-chevron-right"></i></span>
+          </button>
+          <div id="wc-model-detail" class="model-detail"></div>
+          <div class="effort-controls">
+            <input id="wc-effort-range" aria-label="思考强度" type="range" min="0" max="6" step="1" value="0">
+            <button id="wc-model-browse" type="button" title="浏览全部模型" aria-label="浏览全部模型"><i class="bi bi-grid"></i></button>
+          </div>
+        </div>
+        <div id="wc-model-catalog" hidden>
+          <div class="pop-head">
+            <button id="wc-model-back" type="button" aria-label="返回思考强度"><i class="bi bi-arrow-left"></i></button>
+            <b>选择模型</b><span id="wc-model-count">0 个</span>
+          </div>
+          <div class="model-search"><i class="bi bi-search"></i><input id="wc-model-search" type="search" role="combobox" aria-label="搜索模型或提供方" aria-expanded="true" aria-controls="wc-model-list" aria-autocomplete="list" placeholder="搜索模型或提供方" autocomplete="off" spellcheck="false"></div>
+          <div id="wc-model-list" class="model-list" role="listbox" aria-label="网关模型"></div>
+        </div>
       </div>
     </div>
   </main>
-  <aside class="rightbar">
+  <aside class="rightbar" id="wc-tools" aria-label="工作区与工具">
     <section class="right-card">
       <div class="right-card-head"><i class="bi bi-github"></i><span>Git 工具</span><span class="gh-status" id="gh-status">未绑定</span></div>
       <div class="right-card-body">
@@ -114,7 +134,7 @@
           <button id="gh-bind" class="btn btn-sm btn-primary flex-fill">绑定</button>
           <button id="gh-unbind" class="btn btn-sm btn-outline-secondary">解绑</button>
         </div>
-        <div class="gh-hint">Token 只保存在当前浏览器，不会发给网关。需要 Contents、Actions、Workflows 权限。</div>
+        <div class="gh-hint">Token 仅在当前页面内存中使用，刷新后需重新绑定。请按任务授予所需权限。</div>
       </div>
     </section>
     <section class="right-card">

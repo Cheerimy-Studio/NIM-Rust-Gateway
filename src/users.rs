@@ -88,9 +88,20 @@ pub fn user_by_email(email: &str) -> Option<Value> {
 // ---------------------------------------------------------------- 用户 CRUD
 
 pub fn list_users() -> Vec<Value> {
-    store()
-        .load()
-        .get("users")
+    user_rows(&store().load())
+}
+
+// 在同一个快照内汇总启用的 Key，避免每个用户都重新加载数据库并扫描全部令牌。
+fn user_rows(db: &Value) -> Vec<Value> {
+    let mut key_counts: HashMap<&str, usize> = HashMap::new();
+    for token in db["user_tokens"].as_array().into_iter().flatten() {
+        if token.get("enabled").is_some_and(util::truthy) {
+            if let Some(uid) = token["user_id"].as_str() {
+                *key_counts.entry(uid).or_default() += 1;
+            }
+        }
+    }
+    db.get("users")
         .and_then(|u| u.as_array())
         .map(|a| {
             a.iter()
@@ -102,8 +113,10 @@ pub fn list_users() -> Vec<Value> {
                             o.entry("email".to_string())
                                 .or_insert(Value::String(legacy_email));
                         }
-                        o.remove("password_hash"); // 口令哈希不出后台
-                                                   // 账本字段补齐（旧用户迁移为只读展示，不写盘）
+                        o.remove("password_hash");
+                        let count = u["id"].as_str().and_then(|id| key_counts.get(id));
+                        o.insert("key_count".into(), json!(count.copied().unwrap_or(0)));
+                        // 账本字段补齐（旧用户迁移为只读展示，不写盘）
                         let balance = util::round6(util::f64_or(o.get("balance"), 0.0));
                         o.entry("grant".to_string()).or_insert(json!(0.0));
                         o.entry("grant_total".to_string()).or_insert(json!(0.0));
@@ -118,6 +131,21 @@ pub fn list_users() -> Vec<Value> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+#[test]
+fn user_rows_count_active_keys_in_one_snapshot() {
+    let db = json!({
+        "users":[{"id":"a","password_hash":"hidden"},{"id":"b"},{"id":"c"}],
+        "user_tokens":[{"user_id":"a","enabled":true},{"user_id":"a","enabled":false},
+            {"user_id":"b","enabled":true},{"user_id":"b","enabled":true},{"user_id":"d","enabled":true}]
+    });
+    let rows = user_rows(&db);
+    assert_eq!(rows[0]["key_count"], 1);
+    assert_eq!(rows[1]["key_count"], 2);
+    assert_eq!(rows[2]["key_count"], 0);
+    assert!(rows[0].get("password_hash").is_none());
+    assert_eq!(db["users"][0]["password_hash"], "hidden");
 }
 
 fn users_mut<R>(db: &mut Value, f: impl FnOnce(&mut Vec<Value>) -> R) -> R {
@@ -2086,8 +2114,7 @@ pub fn model_square() -> Vec<Value> {
                     }
                 }
             }
-            #[allow(unused_mut)]
-            let mut row = json!({
+            json!({
                 "model": m,
                 "pricing": pricing,
                 "free": pricing.iter().any(|p| !crate::billing::paid(&p["rule"])),
@@ -2106,8 +2133,7 @@ pub fn model_square() -> Vec<Value> {
                 "ctx": limits.get(&m.to_lowercase()).map(|x| x.ctx).unwrap_or(0),
                 "out": limits.get(&m.to_lowercase()).map(|x| x.out).unwrap_or(0),
                 "tps": limits.get(&m.to_lowercase()).map(|x| x.tps).unwrap_or(0),
-            });
-            row
+            })
         })
         .collect()
 }

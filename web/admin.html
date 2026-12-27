@@ -15,45 +15,53 @@
 <body data-page="admin">
 <div class="layout">
 <aside class="sidebar">
-  <div class="brand"><span class="mark"><img src="/assets/lingyan.svg" alt="言灵中转"></span><span class="bt">言灵中转<small>管理后台</small></span></div>
-  <nav>
+  <div class="brand"><span class="mark"><img src="/assets/lingyan.svg" alt="言灵中转"></span><span class="bt">言灵中转<small>管理后台</small></span>
+    <button id="nav-toggle" type="button" aria-controls="console-nav" aria-expanded="false"><i class="bi bi-list"></i>菜单</button>
+  </div>
+  <nav id="console-nav" aria-label="管理后台">
+    <label class="nav-search"><i class="bi bi-search"></i><input type="search" id="nav-search" placeholder="搜索菜单" aria-label="搜索菜单"></label>
+    <p id="nav-empty" class="small text-muted px-2" hidden>未找到页面</p>
     <div class="nav-label">监控</div>
-    <a href="javascript:void(0)" data-pane="dash" class="active"><i class="bi bi-speedometer2"></i>仪表盘</a>
-    <a href="javascript:void(0)" data-pane="analytics"><i class="bi bi-pie-chart"></i>调用看板</a>
-    <a href="javascript:void(0)" data-pane="logs"><i class="bi bi-list-ul"></i>日志</a>
-    <a href="javascript:void(0)" data-pane="queue"><i class="bi bi-hourglass-split"></i>排队</a>
+    <a href="#dash" data-pane="dash" class="active"><i class="bi bi-speedometer2"></i>仪表盘</a>
+    <a href="#analytics" data-pane="analytics"><i class="bi bi-pie-chart"></i>调用看板</a>
+    <a href="#logs" data-pane="logs"><i class="bi bi-list-ul"></i>日志</a>
+    <a href="#queue" data-pane="queue"><i class="bi bi-hourglass-split"></i>排队</a>
     <div class="nav-label">资源</div>
-    <a href="javascript:void(0)" data-pane="keys"><i class="bi bi-key"></i>账号池</a>
-    <a href="javascript:void(0)" data-pane="upstreams"><i class="bi bi-hdd-network"></i>上游</a>
-    <a href="javascript:void(0)" data-pane="catalog"><i class="bi bi-boxes"></i>模型接入</a>
-    <a href="javascript:void(0)" data-pane="routing"><i class="bi bi-signpost-split"></i>模型路由</a>
-    <a href="javascript:void(0)" data-pane="import"><i class="bi bi-upload"></i>导入</a>
-    <a href="javascript:void(0)" data-pane="tokens"><i class="bi bi-shield-lock"></i>访问令牌</a>
-    <a href="javascript:void(0)" data-pane="users"><i class="bi bi-people"></i>用户</a>
-    <a href="javascript:void(0)" data-pane="intercept"><i class="bi bi-slash-circle"></i>拦截</a>
+    <a href="#keys" data-pane="keys"><i class="bi bi-key"></i>账号池</a>
+    <a href="#upstreams" data-pane="upstreams"><i class="bi bi-hdd-network"></i>上游</a>
+    <a href="#catalog" data-pane="catalog"><i class="bi bi-boxes"></i>模型接入</a>
+    <a href="#routing" data-pane="routing"><i class="bi bi-signpost-split"></i>模型路由</a>
+    <a href="#import" data-pane="import"><i class="bi bi-upload"></i>导入</a>
+    <a href="#tokens" data-pane="tokens"><i class="bi bi-shield-lock"></i>访问令牌</a>
+    <a href="#users" data-pane="users"><i class="bi bi-people"></i>用户</a>
+    <a href="#intercept" data-pane="intercept"><i class="bi bi-slash-circle"></i>拦截</a>
     <div class="nav-label">数据</div>
     <a href="/webclaw" target="_blank" rel="noopener"><i class="bi bi-chat-dots"></i>WebClaw 测试台</a>
-    <a href="javascript:void(0)" data-pane="training"><i class="bi bi-collection"></i>训练资料</a>
-    <a href="javascript:void(0)" data-pane="sessions"><i class="bi bi-journal-text"></i>会话日志</a>
+    <a href="#training" data-pane="training"><i class="bi bi-collection"></i>训练资料</a>
+    <a href="#sessions" data-pane="sessions"><i class="bi bi-journal-text"></i>会话日志</a>
     <div class="nav-label">系统</div>
-    <a href="javascript:void(0)" data-pane="settings"><i class="bi bi-gear"></i>设置</a>
-    <a href="javascript:void(0)" data-pane="docs"><i class="bi bi-book"></i>接入</a>
+    <a href="#settings" data-pane="settings"><i class="bi bi-gear"></i>设置</a>
+    <a href="#docs" data-pane="docs"><i class="bi bi-book"></i>接入</a>
   </nav>
-  <div class="foot"><a href="javascript:void(0)" id="btn-logout"><i class="bi bi-box-arrow-left me-1"></i>退出登录</a></div>
+  <div class="foot"><button type="button" id="btn-logout"><i class="bi bi-box-arrow-left me-1"></i>退出登录</button></div>
 </aside>
 
 <main class="content">
 
 
 <section class="pane active" id="pane-dash">
-  <h2 class="pane-title">仪表盘</h2>
-  <div class="dash-sec"><i class="bi bi-speedometer2"></i>实时概览</div>
+  <div class="pane-head">
+    <h2 class="pane-title">仪表盘</h2>
+    <div class="sync-tools"><span id="dash-status">正在获取数据…</span>
+      <button id="dash-refresh" type="button" class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-clockwise"></i> 刷新</button>
+    </div>
+  </div>
   <div class="row g-3" id="dash-cards"></div>
   <div class="dash-sec"><i class="bi bi-activity"></i>今日监控</div>
   <div class="row g-3">
     <div class="col-lg-4">
       <div class="card h-100">
-        <div class="card-header"><i class="bi bi-list-ol me-2 text-muted"></i>今日模型调用 TOP</div>
+        <div class="card-header"><i class="bi bi-list-ol me-2 text-muted"></i>今日热门模型<a class="card-link" href="#analytics">查看看板 ›</a></div>
         <div class="table-responsive"><table class="table table-sm">
           <thead><tr><th>模型</th><th class="text-end">次数</th></tr></thead>
           <tbody id="dash-models"></tbody>
@@ -62,7 +70,7 @@
     </div>
     <div class="col-lg-4">
       <div class="card h-100">
-        <div class="card-header">最近失败</div>
+        <div class="card-header"><i class="bi bi-exclamation-circle me-2"></i>最近失败<a class="card-link" href="#logs">查看日志 ›</a></div>
         <div class="table-responsive"><table class="table table-sm">
           <thead><tr><th>时间</th><th>模型</th><th>状态</th><th class="err-cell">错误</th></tr></thead>
           <tbody id="dash-errors"></tbody>
@@ -71,7 +79,7 @@
     </div>
     <div class="col-lg-4">
       <div class="card h-100">
-        <div class="card-header"><i class="bi bi-exclamation-triangle me-2 text-muted"></i>风险账号</div>
+        <div class="card-header"><i class="bi bi-exclamation-triangle me-2 text-muted"></i>风险账号<a class="card-link" href="#keys">账号池 ›</a></div>
         <div class="table-responsive"><table class="table table-sm">
           <thead><tr><th>邮箱</th><th class="text-end">连败</th><th class="text-end">失败率</th><th class="err-cell">最近错误</th></tr></thead>
           <tbody id="dash-risky"></tbody>
@@ -82,7 +90,7 @@
   <div class="dash-sec"><i class="bi bi-grid-3x3-gap"></i>号池健康</div>
   <div class="card">
     <div class="card-header d-flex justify-content-between align-items-center">
-      <span>号池状态</span>
+      <span>账号可用性</span>
       <span class="small text-muted" id="poolmap-sum"></span>
     </div>
     <div class="card-body" id="poolmap"></div>
@@ -562,7 +570,7 @@
     <div class="card-body">
       <div class="row g-2 align-items-end">
         <div class="col-md-4"><label class="form-label" for="tok-name" title="留空自动生成">令牌</label>
-          <input class="form-control form-control-sm font-monospace" id="tok-name" placeholder="sk-gw-…"></div>
+          <input class="form-control form-control-sm font-monospace" id="tok-name" type="password" autocomplete="new-password" placeholder="sk-gw-…"></div>
         <div class="col-md-5"><label class="form-label" for="tok-models" title="逗号分隔，空=全部模型">可用模型</label>
           <input class="form-control form-control-sm" id="tok-models" placeholder="kimi-k3, glm-5.3"></div>
         <div class="col-md-3"><button id="tok-add" class="btn btn-sm btn-primary w-100">添加</button></div>
@@ -580,7 +588,7 @@
 </section>
 
 <section class="pane" id="pane-users">
-  <h2 class="pane-title">用户</h2>
+  <div class="pane-head"><h2 class="pane-title">用户管理</h2><button id="usr-refresh" class="btn btn-sm btn-outline-secondary" type="button"><i class="bi bi-arrow-clockwise"></i> 刷新</button></div>
   <div class="card mb-3">
     <div class="card-header">添加用户</div>
     <div class="card-body">
@@ -590,9 +598,9 @@
         <div class="col-md-3"><label class="form-label" for="usr-email">邮箱</label>
           <input class="form-control form-control-sm" id="usr-email" type="email" placeholder="用于登录和找回密码" required></div>
         <div class="col-md-3"><label class="form-label" for="usr-pw">初始密码</label>
-          <input class="form-control form-control-sm" id="usr-pw" placeholder="至少 6 位"></div>
+          <input class="form-control form-control-sm" id="usr-pw" type="password" autocomplete="new-password" placeholder="至少 6 位"></div>
         <div class="col-md-2"><label class="form-label" for="usr-bal">初始余额 · 元</label>
-          <input type="number" step="0.01" min="0" class="form-control form-control-sm" id="usr-bal" value="0"></div>
+          <input type="number" step="0.000001" min="0" class="form-control form-control-sm" id="usr-bal" value="0"></div>
         <div class="col-md-2"><label class="form-label" for="usr-frpm">免费限速 · 次/分</label>
           <input type="number" min="0" class="form-control form-control-sm" id="usr-frpm" value="10"></div>
         <div class="col-md-2"><button id="usr-add" class="btn btn-sm btn-primary w-100">添加</button></div>
@@ -601,9 +609,16 @@
     </div>
   </div>
   <div class="card">
+    <div class="card-header user-toolbar">
+      <strong id="usr-count" role="status">用户列表</strong>
+      <label class="search-box"><i class="bi bi-search"></i><input type="search" id="usr-search" placeholder="搜索用户名或邮箱" aria-label="搜索用户名或邮箱"></label>
+      <select id="usr-state" class="form-select form-select-sm" aria-label="用户状态">
+        <option value="all">全部状态</option><option value="enabled">已启用</option><option value="disabled">已停用</option>
+      </select>
+    </div>
     <div class="table-responsive">
     <table class="table table-hover align-middle">
-      <thead><tr><th>用户名</th><th>邮箱</th><th>赠金</th><th>充值</th><th>调用次数</th><th>Key 数</th><th>免费限速</th><th>付费限速</th><th>状态</th><th>创建时间</th><th class="text-end">操作</th></tr></thead>
+      <thead><tr><th>用户 / 邮箱</th><th>赠金 / 累计</th><th>充值 / 累计</th><th>免费 / 付费调用</th><th>可用 Key</th><th>免费 / 付费限速</th><th>状态</th><th>创建时间</th><th class="text-end">操作</th></tr></thead>
       <tbody id="usr-rows"></tbody>
     </table>
     </div>

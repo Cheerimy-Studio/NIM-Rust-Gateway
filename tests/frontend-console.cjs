@@ -32,6 +32,7 @@ const document = {
 };
 const context = vm.createContext({
   document, window: {}, console, $, esc: String, fmtTime: String,
+  activePane:'keys', keyRequest:0, navigator:{clipboard:{writeText:async () => undefined}},
   setTimeout: () => 1,
   uiConfirm: async () => confirmation,
   run: async fn => fn(), copyText: async () => true,
@@ -75,7 +76,16 @@ vm.runInContext(fs.readFileSync('web/ui.js', 'utf8'), context);
   assert.equal(document.handlers.keydown, undefined);
   console.log('PASS 破坏性弹窗默认取消，焦点循环和关闭恢复正常');
 
+  assert.equal(await context.window.NGW_UI.copyText('test'), true);
+  context.navigator.clipboard.writeText = async () => { throw new Error('denied'); };
+  document.execCommand = () => false;
+  assert.equal(await context.window.NGW_UI.copyText('test'), false);
+  assert.equal(document.body.children.at(-1).value, '');
+  assert.equal(document.activeElement, original);
+  console.log('PASS 剪贴板写入结果、备用路径清理和焦点恢复');
   const heat = context.window.NGW_UI.heatSquares([1, 2, 0]);
+  assert.ok(heat.indexOf('heat-sq bad') < heat.indexOf('heat-sq warn') && heat.indexOf('heat-sq warn') < heat.indexOf('heat-sq ok'));
+  assert.ok(context.window.NGW_UI.heatSquares([], 20).includes('最近 20 次请求'));
   assert.equal((heat.match(/class="heat-sq/g) || []).length, 10);
   assert.equal((heat.match(/heat-sq ok/g) || []).length, 1);
   assert.equal((heat.match(/heat-sq warn/g) || []).length, 1);

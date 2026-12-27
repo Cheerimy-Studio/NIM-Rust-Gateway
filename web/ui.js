@@ -2,6 +2,86 @@
 'use strict';
 let dialogCount = 0;
 window.NGW_UI = {
+  async copyText(text) {
+    if (!text) return false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch { /* 在未授权或非安全上下文中尝试浏览器兼容方式。 */ }
+    const previous = document.activeElement;
+    const field = document.createElement('textarea');
+    field.readOnly = true;
+    field.value = text;
+    field.style.cssText = 'position:fixed;opacity:0;top:0;left:0';
+    document.body.appendChild(field);
+    try {
+      field.select();
+      return document.execCommand('copy');
+    } catch {
+      return false;
+    } finally {
+      field.value = '';
+      field.remove();
+      if (previous?.isConnected) previous.focus({preventScroll:true});
+    }
+  },
+  // 两个控制台共用原生锚点。首次访问修正无效地址，后续切换保留前进、后退历史。
+  consoleNav() {
+    const sidebar = document.querySelector('.sidebar');
+    const toggle = document.getElementById('nav-toggle');
+    const links = [...sidebar.querySelectorAll('nav a[href^="#"]')];
+    const search = document.getElementById('nav-search');
+    const small = matchMedia('(max-width: 860px)');
+    const filter = () => {
+      const query = search.value.trim().toLowerCase();
+      let hits = 0;
+      for (const link of sidebar.querySelectorAll('nav a')) {
+        link.hidden = !link.textContent.toLowerCase().includes(query);
+        if (!link.hidden) hits++;
+      }
+      sidebar.querySelectorAll('.nav-label').forEach(el => el.hidden = !!query);
+      document.getElementById('nav-empty').hidden = !!hits;
+    };
+    function setOpen(open) {
+      sidebar.classList.toggle('expanded', open);
+      toggle.setAttribute('aria-expanded', String(open));
+      if (!open && search?.value) { search.value = ''; filter(); }
+    }
+    toggle.onclick = () => setOpen(!sidebar.classList.contains('expanded'));
+    small.addEventListener('change', () => setOpen(false));
+    sidebar.addEventListener('keydown', event => {
+      if (event.isComposing) return;
+      if (event.key === 'Escape') {
+        if (search?.value) { search.value = ''; filter(); }
+        else if (small.matches) { setOpen(false); toggle.focus(); }
+      }
+      if (event.key === 'Enter' && event.target === search) {
+        sidebar.querySelector('nav a:not([hidden])')?.click();
+      }
+    });
+    search?.addEventListener('input', filter);
+    sidebar.addEventListener('click', e => {
+      const a = e.target.closest('a');
+      if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+      setOpen(false);
+      if (small.matches && a.hash) toggle.focus({preventScroll:true});
+    });
+    return name => {
+      const hash = '#' + name;
+      if (location.hash !== hash) history.replaceState(null, '', hash);
+      for (const link of links) {
+        const active = link.hash === hash;
+        link.classList.toggle('active', active);
+        if (active) link.setAttribute('aria-current', 'page');
+        else link.removeAttribute('aria-current');
+      }
+      document.querySelectorAll('.pane').forEach(p => p.classList.toggle('active', p.id === 'pane-' + name));
+      setOpen(false);
+      window.scrollTo(0, 0);
+    };
+  },
   paid(p) {
     if (typeof p === 'number') return p > 0;
     if (!p || p.mode !== 'token') return false;
@@ -11,18 +91,15 @@ window.NGW_UI = {
   // 最近 10 次请求热力图：1=成功（绿），2=重试后成功（黄），0=失败（红），空=无数据。
   // 入参按新→旧传入，展示时翻转成旧→新（左旧右新）。
   heatSquares(flags, slotCount = 10) {
-    const count = Math.max(1, Math.min(40, Number(slotCount) || 10));
+    const count = Math.max(1, Math.min(40, Math.trunc(Number(slotCount)) || 10));
     const vals = Array.isArray(flags) ? flags.map(Number).filter(v => v === 0 || v === 1 || v === 2).slice(0, count) : [];
     const slots = new Array(count).fill(null);
-    for (let i = 0; i < vals.length; i++) slots[count - vals.length + i] = vals[i];
+    for (let i = 0; i < vals.length; i++) slots[count - 1 - i] = vals[i];
     const cls = {1: 'ok', 2: 'warn', 0: 'bad'};
     const name = {1: '成功', 2: '重试后成功', 0: '失败'};
-    return '<span class="heat" role="img" aria-label="最近 10 次请求，绿=成功，黄=重试后成功，红=失败">' +
+    return '<span class="heat" role="img" aria-label="最近 ' + count + ' 次请求，左旧右新，绿=成功，黄=重试后成功，红=失败">' +
       slots.map((v, i) => '<i class="heat-sq ' + (v === null ? 'none' : cls[v]) + '" title="第 ' +
         (i + 1) + ' 格：' + (v === null ? '暂无数据' : name[v]) + '"></i>').join('') + '</span>';
-  },
-  heatLegend() {
-    return '<span class="heat-legend"><i class="heat-sq ok"></i>成功<i class="heat-sq warn"></i>重试成功<i class="heat-sq bad"></i>失败<i class="heat-sq none"></i>无数据</span>';
   },
   pricingText(p) {
     if (!p || typeof p === 'number') return p > 0 ? '¥' + p + ' / 次' : '免费';

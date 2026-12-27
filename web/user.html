@@ -34,35 +34,35 @@
         <input class="form-control" id="login-pass" type="password" autocomplete="current-password" required></div>
       <button class="btn btn-primary" id="login-go" type="button">登录</button>
       <div class="d-flex justify-content-between mt-3">
-        <a href="javascript:void(0)" class="small" id="go-register" style="color:var(--acc-ink)">注册账号</a>
-        <a href="javascript:void(0)" class="small text-muted" id="go-forgot">忘记密码</a>
+        <button type="button" class="small" id="go-register" style="color:var(--acc-ink)">注册账号</button>
+        <button type="button" class="small text-muted" id="go-forgot">忘记密码</button>
       </div>
     </div>
     <div id="login-tab-register" style="display:none">
-      <div class="mb-3"><label class="form-label small fw-semibold">用户名</label>
+      <div class="mb-3"><label class="form-label small fw-semibold" for="reg-username">用户名</label>
         <input class="form-control" id="reg-username" autocomplete="username" minlength="6" maxlength="16"></div>
-      <div class="mb-3"><label class="form-label small fw-semibold">邮箱</label>
+      <div class="mb-3"><label class="form-label small fw-semibold" for="reg-email">邮箱</label>
         <input class="form-control" id="reg-email" type="email" autocomplete="email"></div>
-      <div class="mb-3"><label class="form-label small fw-semibold">验证码</label>
+      <div class="mb-3"><label class="form-label small fw-semibold" for="reg-code">验证码</label>
         <div class="d-flex gap-2">
-          <input class="form-control" id="reg-code" inputmode="numeric" maxlength="6" >
+          <input class="form-control" id="reg-code" autocomplete="one-time-code" inputmode="numeric" maxlength="6" >
           <button class="btn btn-outline-secondary text-nowrap" id="reg-send" style="min-width:110px">发送验证码</button>
         </div>
       </div>
-      <div class="mb-3"><label class="form-label small fw-semibold">密码</label>
-        <input class="form-control" id="reg-pass" type="password"></div>
+      <div class="mb-3"><label class="form-label small fw-semibold" for="reg-pass">密码</label>
+        <input class="form-control" id="reg-pass" type="password" autocomplete="new-password"></div>
       <button class="btn btn-primary" id="reg-go" type="button">注册并登录</button>
-      <div class="text-center mt-3"><a href="javascript:void(0)" class="small text-muted" id="back-login-1">返回登录</a></div>
+      <div class="text-center mt-3"><button type="button" class="small text-muted" id="back-login-1">返回登录</button></div>
     </div>
     <div id="login-tab-forgot" style="display:none">
-      <div class="mb-3"><label class="form-label small fw-semibold">注册邮箱</label>
+      <div class="mb-3"><label class="form-label small fw-semibold" for="forgot-email">注册邮箱</label>
         <input class="form-control" id="forgot-email" type="email" autocomplete="email"></div>
       <button class="btn btn-primary" id="forgot-go" type="button">发送重置邮件</button>
-      <div class="text-center mt-3"><a href="javascript:void(0)" class="small text-muted" id="back-login-2">返回登录</a></div>
+      <div class="text-center mt-3"><button type="button" class="small text-muted" id="back-login-2">返回登录</button></div>
     </div>
     <div id="login-tab-reset" style="display:none">
-      <div class="mb-3"><label class="form-label small fw-semibold">新密码，至少 6 位</label>
-        <input class="form-control" id="reset-pass" type="password"></div>
+      <div class="mb-3"><label class="form-label small fw-semibold" for="reset-pass">新密码，至少 6 位</label>
+        <input class="form-control" id="reset-pass" type="password" autocomplete="new-password"></div>
       <button class="btn btn-primary" id="reset-go" type="button">重置密码</button>
     </div>
   </div>
@@ -72,35 +72,54 @@
 <div id="panel-view" style="display:none">
 <div class="layout">
 <aside class="sidebar">
-  <div class="brand"><span class="mark"><img src="/assets/lingyan.svg" alt="言灵中转"></span><span class="bt">言灵中转<small>用户中心</small></span></div>
-  <nav>
+  <div class="brand"><span class="mark"><img src="/assets/lingyan.svg" alt="言灵中转"></span><span class="bt">言灵中转<small>用户中心</small></span>
+    <button id="nav-toggle" type="button" aria-controls="console-nav" aria-expanded="false"><i class="bi bi-list"></i>菜单</button>
+  </div>
+  <nav id="console-nav" aria-label="用户中心">
     <div class="nav-label">账户</div>
-    <a href="javascript:void(0)" data-p="overview" class="active"><i class="bi bi-speedometer2"></i>概览</a>
+    <a href="#overview" data-p="overview" class="active"><i class="bi bi-speedometer2"></i>概览</a>
     <div class="nav-label">开发</div>
-    <a href="javascript:void(0)" data-p="keys"><i class="bi bi-key"></i>API Key</a>
-    <a href="javascript:void(0)" data-p="logs"><i class="bi bi-list-ul"></i>调用日志</a>
-    <a href="javascript:void(0)" data-p="models"><i class="bi bi-grid-3x3-gap"></i>模型广场</a>
+    <a href="#keys" data-p="keys"><i class="bi bi-key"></i>API Key</a>
+    <a href="#logs" data-p="logs"><i class="bi bi-list-ul"></i>调用日志</a>
+    <a href="#models" data-p="models"><i class="bi bi-grid-3x3-gap"></i>模型广场</a>
     <a href="/webclaw" target="_blank" rel="noopener"><i class="bi bi-chat-dots"></i>WebClaw Agent</a>
-    <a href="javascript:void(0)" data-p="queue"><i class="bi bi-hourglass-split"></i>队列状态</a>
+    <a href="#queue" data-p="queue"><i class="bi bi-hourglass-split"></i>队列状态</a>
   </nav>
   <div class="foot">
     <button id="btn-logout"><i class="bi bi-box-arrow-left"></i>退出登录</button>
   </div>
 </aside>
-<div class="content">
+<main class="content">
 
 <div class="pane active" id="pane-overview">
-  <h2 class="pane-title">概览</h2>
-  <div class="card mb-3">
-    <div class="card-header"><i class="bi bi-person-badge"></i>账户信息</div>
-    <div class="card-body account-body">
-      <div class="account-field"><span class="text-muted">用户名</span><strong id="ov-username">-</strong></div>
-      <div class="account-field"><span class="text-muted">绑定邮箱</span><strong id="ov-email">-</strong></div>
-      <div class="account-actions">
-        <button class="btn btn-sm btn-outline-primary" id="username-edit" type="button">修改用户名</button>
-        <button class="btn btn-sm btn-outline-secondary" id="password-edit" type="button" aria-describedby="password-unavailable">修改密码</button>
+  <div class="pane-head">
+    <h2 class="pane-title">账户概览</h2>
+    <div class="sync-tools">
+      <span id="ov-sign-status" role="status"></span>
+      <button id="ov-sign" class="btn btn-sm btn-primary" type="button" hidden>每日签到</button>
+      <button id="ov-refresh" class="btn btn-sm btn-outline-secondary" type="button"><i class="bi bi-arrow-clockwise"></i> 刷新</button>
+    </div>
+  </div>
+  <div class="row g-3 mb-3">
+    <div class="col-md-3 col-6">
+      <div class="card stat green h-100">
+        <div class="lbl"><i class="bi bi-wallet2"></i> 可用余额</div><div class="num" id="ov-balance">-</div><div class="sub">人民币</div>
       </div>
-      <p class="account-note small text-muted" id="password-unavailable" hidden>未绑定邮箱，无法通过验证码修改密码。</p>
+    </div>
+    <div class="col-md-3 col-6">
+      <div class="card stat accent h-100">
+        <div class="lbl"><i class="bi bi-activity"></i> 累计调用</div><div class="num" id="ov-calls">-</div><div class="sub" id="ov-calls-sub">次</div>
+      </div>
+    </div>
+    <div class="col-md-3 col-6">
+      <div class="card stat h-100">
+        <div class="lbl"><i class="bi bi-receipt"></i> 累计消费</div><div class="num" id="ov-cost">-</div><div class="sub">人民币</div>
+      </div>
+    </div>
+    <div class="col-md-3 col-6">
+      <div class="card stat h-100">
+        <div class="lbl"><i class="bi bi-key"></i> 可用 Key</div><div class="num" id="ov-keys">-</div><div class="sub">已启用</div>
+      </div>
     </div>
   </div>
   <div class="card mb-3">
@@ -108,30 +127,8 @@
     <div class="card-body d-flex align-items-end gap-2 flex-wrap">
       <label class="flex-grow-1 small">API 地址<input id="api-base" class="form-control form-control-sm font-monospace mt-1" readonly aria-label="API 地址"></label>
       <button id="api-base-copy" class="btn btn-sm btn-outline-secondary">复制地址</button>
-      <button id="overview-keys" class="btn btn-sm btn-primary">管理 API Key</button>
-      <button id="overview-models" class="btn btn-sm btn-outline-primary">选择模型</button>
-    </div>
-  </div>
-  <div class="row g-3 mb-3">
-    <div class="col-md-3 col-6">
-      <div class="card stat green"><div class="stat">
-        <div class="lbl">可用余额</div><div class="num" id="ov-balance">-</div><div class="sub">元</div>
-      </div></div>
-    </div>
-    <div class="col-md-3 col-6">
-      <div class="card stat accent"><div class="stat">
-        <div class="lbl">累计调用</div><div class="num" id="ov-calls">-</div><div class="sub" id="ov-calls-sub">次</div>
-      </div></div>
-    </div>
-    <div class="col-md-3 col-6">
-      <div class="card stat"><div class="stat">
-        <div class="lbl">累计消费</div><div class="num" id="ov-cost">-</div><div class="sub">元</div>
-      </div></div>
-    </div>
-    <div class="col-md-3 col-6">
-      <div class="card stat"><div class="stat">
-        <div class="lbl">可用 Key</div><div class="num" id="ov-keys">-</div><div class="sub">个</div>
-      </div></div>
+      <a href="#keys" class="btn btn-sm btn-primary">管理 API Key</a>
+      <a href="#models" class="btn btn-sm btn-outline-primary">选择模型</a>
     </div>
   </div>
   <div class="row g-3 mb-3">
@@ -153,7 +150,7 @@
       </div>
     </div>
     <div class="col-lg-7">
-      <div class="card h-100"><div class="card-header"><i class="bi bi-clock-history me-2 text-muted"></i>最近调用</div>
+      <div class="card h-100"><div class="card-header"><i class="bi bi-clock-history me-2 text-muted"></i>最近调用<a class="card-link" href="#logs">全部日志 ›</a></div>
         <div class="table-responsive">
           <table class="table table-hover align-middle">
             <thead><tr><th>时间</th><th>模型</th><th>状态</th><th class="text-end">费用</th></tr></thead>
@@ -163,6 +160,19 @@
       </div>
     </div>
   </div>
+  <div class="card mt-3">
+    <div class="card-header"><i class="bi bi-person-badge"></i>账户信息</div>
+    <div class="card-body account-body">
+      <div class="account-field"><span class="text-muted">用户名</span><strong id="ov-username">-</strong></div>
+      <div class="account-field"><span class="text-muted">绑定邮箱</span><strong id="ov-email">-</strong></div>
+      <div class="account-actions">
+        <button class="btn btn-sm btn-outline-primary" id="username-edit" type="button">修改用户名</button>
+        <button class="btn btn-sm btn-outline-secondary" id="password-edit" type="button" aria-describedby="password-unavailable">修改密码</button>
+      </div>
+      <p class="account-note small text-muted" id="password-unavailable" hidden>未绑定邮箱，无法通过验证码修改密码。</p>
+    </div>
+  </div>
+
 </div>
 
 <div class="pane" id="pane-keys">
@@ -221,7 +231,8 @@
     </div>
   </div>
   <div class="square-layout">
-    <aside class="square-side">
+    <button id="filter-toggle" class="btn btn-sm btn-outline-secondary" type="button" aria-expanded="false" aria-controls="model-filters"><i class="bi bi-sliders"></i> 筛选模型</button>
+    <aside class="square-side" id="model-filters">
       <div class="side-title"><span>筛选</span><button id="model-reset" type="button">重置</button></div>
       <div class="side-block">
         <div class="side-label">计费方式</div>
@@ -249,10 +260,10 @@
     </aside>
     <section class="square-main">
       <div class="square-toolbar">
-        <div class="square-count"><b id="model-count">0</b> 个模型 <span id="model-total" class="text-muted">/ 0</span></div>
+        <div class="square-count" role="status"><b id="model-count">0</b> 个模型 <span id="model-total" class="text-muted">/ 0</span></div>
         <div class="square-tools">
           <div class="search-box"><i class="bi bi-search"></i>
-            <input id="model-search" type="search" placeholder="搜索模型名称" aria-label="搜索模型"></div>
+            <input id="model-search" type="search" placeholder="搜索模型或供应商" aria-label="搜索模型"></div>
           <div class="seg" id="model-unit" role="group" aria-label="价格单位">
             <button type="button" data-unit="1m" class="active">/1M</button>
             <button type="button" data-unit="1k">/1K</button>
@@ -293,9 +304,7 @@
   </div>
 </div>
 
-</div>
-
-</div>
+</main>
 </div>
 </div>
 
