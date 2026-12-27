@@ -8,7 +8,7 @@ use std::sync::{Mutex, OnceLock, RwLock};
 
 pub const MAX_BODY: usize = 20 * 1024 * 1024;
 // 跟随 Cargo.toml：历史硬编码导致 1.7.x 各版资源 URL 不变，浏览器一直用旧缓存的 admin.js
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub use crate::update::VERSION;
 /// 校验并规范化公网入口：生产必须是纯 HTTPS 源；本地联调允许
 /// http://127.0.0.1|localhost|::1（仅回环）。
 pub fn origin_allowed(raw: &str) -> Option<String> {

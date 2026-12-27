@@ -1,14 +1,5 @@
-//! 远程更新与回滚（server.py 更新机制的 Rust 版）。
-//!
-//! Python 版下载的是「源码 tarball + py_compile 自检 + execv 重启」；Rust 是编译型语言，
-//! 等价实现为「下载包含平台二进制的更新包 → 校验 → 备份 → 原子替换可执行文件 → 自重启」。
-//! HTTP 契约（/api/update、/api/rollback 的返回与备份/回滚语义）保持不变。
-//!
-//! 更新源优先级：
-//!   1. `NGW_UPDATE_URL`（显式指定，始终安装指向的内容，不做版本比较）
-//!   2. GitHub Releases（默认）：取 `NIM-Rust-Gateway` 的最新「正式 Release」
-//!      （/releases/latest 天然排除 draft 与 prerelease），按当前平台挑选资产、
-//!      与运行版本比较——已是最新则不下载不重启。只发正式版才会被线上收到。
+//! 按当前发行版检查更新，备份后替换二进制，支持回滚。
+//! 自建源与 GitHub 更新包都要核对平台和内置版本标识。
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -150,73 +141,128 @@ fn update_url_ok(raw: &str) -> bool {
             .unwrap_or(false)
 }
 
-/// 解析 "v1.7.0" / "1.7.0-rc1" 形态的版本号；不可解析返回 None。
-fn parse_version(s: &str) -> Option<Vec<u64>> {
-    let t = s.trim().trim_start_matches(['v', 'V']);
-    let core = t.split(['-', '+']).next()?.trim();
-    let parts: Vec<u64> = core
-        .split('.')
-        .filter(|p| !p.is_empty())
-        .map(|p| p.parse::<u64>().ok())
-        .collect::<Option<Vec<_>>>()?;
-    if parts.is_empty() {
-        None
-    } else {
-        Some(parts)
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-Opensource");
+const EDITION: &str = "Opensource";
+const BINARY_MARKER: &[u8] = b"NIM-Rust-Gateway:edition=Opensource:";
+/// 只接受精确的三段式稳定版本。按数字比较，不能依赖发布时间或列表顺序。
+fn release_number(tag: &str) -> Option<[u64; 3]> {
+    let tag = tag.strip_prefix(['v', 'V'])?;
+    let version = tag.strip_suffix(EDITION)?.strip_suffix('-')?;
+    let mut parts = version.split('.');
+    let mut result = [0; 3];
+    for part in &mut result {
+        let s = parts.next()?;
+        if !s.bytes().all(|b| b.is_ascii_digit()) || (s.len() > 1 && s.starts_with('0')) {
+            return None;
+        }
+        *part = s.parse().ok()?;
     }
+    parts.next().is_none().then_some(result)
 }
 
-/// a >= b（按段比较，缺段补 0）。
-fn version_ge(a: &[u64], b: &[u64]) -> bool {
-    for i in 0..a.len().max(b.len()) {
-        let x = a.get(i).copied().unwrap_or(0);
-        let y = b.get(i).copied().unwrap_or(0);
-        if x != y {
-            return x > y;
+fn latest_in_page(page: &[Value]) -> Option<([u64; 3], &Value)> {
+    page.iter()
+        .filter_map(|item| {
+            if item
+                .get("draft")
+                .is_some_and(|v| v.as_bool() != Some(false))
+                || item
+                    .get("prerelease")
+                    .is_some_and(|v| v.as_bool() != Some(false))
+            {
+                return None;
+            }
+            Some((release_number(item["tag_name"].as_str()?)?, item))
+        })
+        .max_by_key(|(number, _)| *number)
+}
+
+#[cfg(test)]
+mod channel_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn filters_editions_and_sorts_numerically() {
+        let other = if EDITION == "Official" {
+            "Opensource"
+        } else {
+            "Official"
+        };
+        let items = json!([
+          {"tag_name":format!("v99.0.0-{other}")},
+          {"tag_name":format!("v2.10.2-{EDITION}")},
+          {"tag_name":format!("v3.0.0-{EDITION}"),"prerelease":true},
+          {"tag_name":format!("v3.0.0-{EDITION}"),"draft":true},
+          {"tag_name":format!("V2.9.9-{EDITION}")},
+          {"tag_name":"v9.0.0"}
+        ]);
+        assert_eq!(
+            latest_in_page(items.as_array().unwrap()).unwrap().0,
+            [2, 10, 2]
+        );
+        assert!(latest_in_page(&[json!({"tag_name":format!("v3.0.0-{other}")})]).is_none());
+        for bad in [
+            "v1..3",
+            "1.2.3",
+            "vv1.2.3",
+            "v1.2.3-rc",
+            "v1.2",
+            "v1.2.3.4",
+            "v1.2.03",
+            "v+1.2.3",
+        ] {
+            assert_eq!(release_number(&format!("{bad}-{EDITION}")), None);
         }
     }
-    true
 }
 
-/// 轻量检查：有比当前版本新的正式 Release 时返回 (tag, note 尚未下载)。
-/// 供定时自动检查用；不做下载与安装。
+/// 检查和安装共用同一个选择逻辑。旧版的 latest 可独立保留给过渡版。
+async fn newer_release() -> Result<Option<Value>, String> {
+    let api_base =
+        std::env::var("NGW_UPDATE_API_BASE").unwrap_or_else(|_| "https://api.github.com".into());
+    let repo = std::env::var("NGW_UPDATE_REPO").unwrap_or_else(|_| DEFAULT_REPO.into());
+    let api = format!("{}/repos/{}/releases", api_base.trim_end_matches('/'), repo);
+    if !update_url_ok(&api) {
+        return Err("更新接口必须使用 HTTPS（本机回环除外）".into());
+    }
+    let current = release_number(&format!("v{VERSION}")).ok_or("当前版本号格式错误")?;
+    let mut best = None;
+    let mut number = current;
+    for page in 1..=10 {
+        let url = format!("{api}?per_page=100&page={page}");
+        let bytes = http_get_bytes(&url).await?;
+        let items: Vec<Value> =
+            serde_json::from_slice(&bytes).map_err(|_| "更新源未返回有效的发行列表")?;
+        if let Some((candidate, item)) = latest_in_page(&items) {
+            if candidate > number {
+                number = candidate;
+                best = Some(item.clone());
+            }
+        }
+        if items.len() < 100 {
+            break;
+        }
+    }
+    Ok(best)
+}
+
 pub async fn check_newer_tag() -> Result<Option<String>, String> {
-    let api_base = std::env::var("NGW_UPDATE_API_BASE")
-        .unwrap_or_else(|_| "https://api.github.com".into())
-        .trim_end_matches('/')
-        .to_string();
-    let repo = std::env::var("NGW_UPDATE_REPO").unwrap_or_else(|_| DEFAULT_REPO.to_string());
-    let api = format!("{}/repos/{}/releases/latest", api_base, repo);
-    let client = http_client();
-    let rel: Value = client
-        .get(&api)
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await
-        .map_err(|e| format!("查询 Release 失败: {}", e))?
-        .error_for_status()
-        .map_err(|e| format!("查询 Release 失败: {}", e))?
-        .json()
-        .await
-        .map_err(|e| format!("解析 Release 失败: {}", e))?;
-    let tag = rel
-        .get("tag_name")
-        .and_then(|x| x.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    if tag.is_empty() {
-        return Ok(None);
-    }
-    if let (Some(cur), Some(new)) = (
-        parse_version(env!("CARGO_PKG_VERSION")),
-        parse_version(&tag),
-    ) {
-        if version_ge(&cur, &new) {
-            return Ok(None);
-        }
-    }
-    Ok(Some(tag))
+    Ok(newer_release()
+        .await?
+        .and_then(|v| v["tag_name"].as_str().map(str::to_owned)))
+}
+
+fn platform_asset(rel: &Value) -> Result<&Value, String> {
+    let want = format!(
+        "nim-gateway-{}-{}.tar.gz",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    rel["assets"]
+        .as_array()
+        .and_then(|all| all.iter().find(|a| a["name"].as_str() == Some(&want)))
+        .ok_or_else(|| format!("当前发行版缺少 {want}"))
 }
 
 /// 获取更新内容。Ok(None) = 已是最新版本。第三项是来源 tag（显式更新源没有 tag，给空串）。
@@ -233,82 +279,35 @@ async fn fetch_payload() -> Result<Option<(Vec<u8>, String, String)>, String> {
             return Ok(Some((data, "更新完成".into(), String::new())));
         }
     }
-    // 2. GitHub Releases 最新正式版
-    let api_base = std::env::var("NGW_UPDATE_API_BASE")
-        .unwrap_or_else(|_| "https://api.github.com".into())
-        .trim_end_matches('/')
-        .to_string();
-    let repo = std::env::var("NGW_UPDATE_REPO").unwrap_or_else(|_| DEFAULT_REPO.to_string());
-    let api = format!("{}/repos/{}/releases/latest", api_base, repo);
-    let client = http_client();
-    let rel: Value = client
-        .get(&api)
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await
-        .map_err(|e| format!("查询 Release 失败: {}", e))?
-        .error_for_status()
-        .map_err(|e| {
-            if e.status() == Some(reqwest::StatusCode::NOT_FOUND) {
-                format!("仓库 {} 还没有正式 Release", repo)
-            } else {
-                format!("查询 Release 失败: {}", e)
-            }
-        })?
-        .json()
-        .await
-        .map_err(|e| format!("解析 Release 失败: {}", e))?;
-
-    let tag = rel
-        .get("tag_name")
-        .and_then(|x| x.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    if tag.is_empty() {
-        return Err("更新源没有可用的正式 Release".into());
+    let Some(rel) = newer_release().await? else {
+        return Ok(None);
+    };
+    let tag = rel["tag_name"].as_str().ok_or("缺少版本标签")?.to_owned();
+    let asset = platform_asset(&rel)?;
+    let asset_url = asset["browser_download_url"]
+        .as_str()
+        .ok_or("缺少更新包地址")?;
+    if !update_url_ok(asset_url) {
+        return Err("更新资产地址必须使用 HTTPS（本机回环除外）".into());
     }
-    // 版本比较：Release 不比当前版本新就不动（避免重复下载/重启）
-    if let (Some(cur), Some(new)) = (
-        parse_version(env!("CARGO_PKG_VERSION")),
-        parse_version(&tag),
-    ) {
-        if version_ge(&cur, &new) {
-            return Ok(None);
+    let data = http_get_bytes(asset_url).await?;
+    if let Some(digest) = asset["digest"].as_str() {
+        use sha2::{Digest, Sha256};
+        if format!("sha256:{:x}", Sha256::digest(&data)) != digest {
+            return Err("更新包与发行页 SHA-256 不一致".into());
         }
     }
-    // 按平台挑资产：nim-gateway-{os}-{arch}.tar.gz
-    let want = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
-    let asset_url = rel
-        .get("assets")
-        .and_then(|a| a.as_array())
-        .and_then(|arr| {
-            arr.iter().find_map(|a| {
-                let name = a.get("name").and_then(|x| x.as_str()).unwrap_or("");
-                let url = a
-                    .get("browser_download_url")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("");
-                if !name.is_empty()
-                    && name.contains(&want)
-                    && name.ends_with(".tar.gz")
-                    && !url.is_empty()
-                {
-                    Some(url.to_string())
-                } else {
-                    None
-                }
-            })
-        });
-    let Some(asset_url) = asset_url else {
-        return Err(format!("Release {} 缺少 {} 平台的更新包", tag, want));
-    };
-    if !update_url_ok(&asset_url) {
-        return Err("更新资产地址不是 https".into());
-    }
-    let data = http_get_bytes(&asset_url).await?;
     verify_update_sha256(&data)?;
-    Ok(Some((data, format!("已更新到 {}", tag), tag)))
+    Ok(Some((data, format!("已更新到 {tag}"), tag)))
+}
+
+/// 识别被误传到同一标签的其他发行版。摘要校验独立完成。
+fn matches_edition(path: &Path) -> bool {
+    is_exec_image(path)
+        && std::fs::read(path).is_ok_and(|data| {
+            data.windows(BINARY_MARKER.len())
+                .any(|chunk| chunk == BINARY_MARKER)
+        })
 }
 
 /// 在解包目录里找当前平台的二进制候选。
@@ -462,7 +461,7 @@ async fn remote_update_inner() -> (bool, String) {
     let (data, label, tag) = match fetch_payload().await {
         Err(msg) => return (false, msg),
         Ok(None) => {
-            return (true, format!("已是最新版本 v{}", env!("CARGO_PKG_VERSION")));
+            return (true, format!("已是最新版本 v{VERSION}"));
         }
         Ok(Some(x)) => x,
     };
@@ -510,6 +509,10 @@ async fn remote_update_inner() -> (bool, String) {
                 );
             }
         }
+    }
+    if !matches_edition(&new_bin) {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return (false, format!("更新包平台或发行版不匹配，当前为 {EDITION}"));
     }
     // 演练模式（NGW_UPDATE_DRYRUN=1）：下载→解包→自检，不覆盖、不重启
     if std::env::var("NGW_UPDATE_DRYRUN").as_deref() == Ok("1") {
@@ -709,6 +712,18 @@ fn copy_dir(src: &std::path::Path, dst: &std::path::Path) -> Result<(), String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_platform_and_edition() {
+        let name = format!(
+            "nim-gateway-{}-{}.tar.gz",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        );
+        let wrong = serde_json::json!({"assets":[{"name":format!("other-{name}")}]});
+        assert!(platform_asset(&wrong).is_err());
+        assert!(matches_edition(&std::env::current_exe().unwrap()));
+    }
 
     #[test]
     fn backup_preserves_nested_sign_records() {

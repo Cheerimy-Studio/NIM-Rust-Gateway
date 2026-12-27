@@ -1,18 +1,26 @@
 name: Release
 
-# 打 tag（v*）→ 双平台构建 → 发布 GitHub Release。
-# Release 资产是各实例的自动更新源（/releases/latest 只认正式 Release，
-# draft 与 prerelease 不会被线上实例收到）。
-
+# 官方附件由独立源码构建。标签只触发构建，显式选择开源标签运行时才创建发行页。
 on:
   push:
-    tags: ["v*"]
+    tags: ['v*-Opensource']
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check edition and package version
+        run: |
+          version=$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          test "$GITHUB_REF" = "refs/tags/v$version-Opensource"
+
   build-linux:
+    needs: validate
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -31,6 +39,7 @@ jobs:
           path: nim-gateway-linux-x86_64.tar.gz
 
   build-windows:
+    needs: validate
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -45,18 +54,25 @@ jobs:
           path: nim-gateway-windows-x86_64.tar.gz
 
   release:
+    if: github.event_name == 'workflow_dispatch'
     needs: [build-linux, build-windows]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
           path: dist
-      - name: Publish GitHub Release
+      - name: Verify edition and publish a new release only
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
-            && gh release upload "$GITHUB_REF_NAME" dist/* --clobber \
-            || gh release create "$GITHUB_REF_NAME" dist/* --generate-notes --title "$GITHUB_REF_NAME"
+          cd dist
+          for file in *.tar.gz; do
+            tar -xOzf "$file" > "$RUNNER_TEMP/program"
+            grep -aFq 'NIM-Rust-Gateway:edition=Opensource:' "$RUNNER_TEMP/program"
+          done
+          sha256sum *.tar.gz > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" *.tar.gz SHA256SUMS.txt --verify-tag --latest=false --generate-notes --title "NIM-Rust-Gateway $GITHUB_REF_NAME"
